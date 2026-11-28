@@ -300,18 +300,44 @@ func TestUpgradeCLINonTTYRefuses(t *testing.T) {
 	}
 }
 
-// TestCurrentVersionFallback：编译期没注入版本时不能硬编码成某个具体版本。
+// TestCurrentVersionFallback：只有发布 tag 形状的版本才拿来比较，其余一律退回 dev。
 func TestCurrentVersionFallback(t *testing.T) {
 	orig := version
 	defer func() { version = orig }()
 
-	version = "v1.4.2"
-	if got := currentVersion(); got != "v1.4.2" {
-		t.Errorf("注入版本时应原样返回: %s", got)
+	cases := []struct {
+		injected string
+		want     string
+		why      string
+	}{
+		{"v1.4.2", "v1.4.2", "发布 tag"},
+		{"1.4.2", "v1.4.2", "缺少 v 前缀也能归一"},
+		{"v0.7.1-rc1", "v0.7.1-rc1", "预发布 tag 可比较"},
+		{"dev", "dev", "本地构建"},
+		{"main", "dev", "workflow_dispatch 注入的分支名"},
+		{"vmain", "dev", "带 v 的分支名同样要拒"},
+		{"v0.0.0-20231128120000-abcdef123456", "dev", "go install 的伪版本"},
+		{"v1.2.3-0.20231128120000-abcdef123456", "dev", "带预发布段的伪版本"},
+		{"", "dev", "未注入"},
 	}
-	version = "dev"
-	got := currentVersion()
-	if got != "dev" && !strings.HasPrefix(got, "v") {
-		t.Errorf("未注入版本时应退回 build info 或 dev，实际 %q", got)
+	for _, tc := range cases {
+		version = tc.injected
+		if got := currentVersion(); got != tc.want {
+			t.Errorf("currentVersion(%q) = %q, want %q（%s）", tc.injected, got, tc.want, tc.why)
+		}
+	}
+}
+
+// TestNormalizeVersionRejectsPseudoVersions：伪版本不能被补成可比较版本，
+// 否则会被判成「比 latest 旧」，这类构建就永远升不了级。
+func TestNormalizeVersionRejectsPseudoVersions(t *testing.T) {
+	for _, in := range []string{
+		"v0.0.0-20231128120000-abcdef123456",
+		"0.0.0-20231128120000-abcdef123456",
+		"v1.2.3-0.20231128120000-abcdef123456",
+	} {
+		if got := normalizeVersion(in); got != "" {
+			t.Errorf("normalizeVersion(%q) = %q, want 空串", in, got)
+		}
 	}
 }

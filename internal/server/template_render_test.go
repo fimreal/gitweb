@@ -95,12 +95,24 @@ func TestEveryPageIncludesSharedHead(t *testing.T) {
 						t.Errorf("viewer.html 缺少文件搜索控件 %q", want)
 					}
 				}
-				// 默认态一律收起：分档默认态已作废，别再让它悄悄变回展开。
-				if !strings.Contains(body, `id="floating-tree-search" data-open="false"`) {
+				// 默认态一律收起，且收起时不可聚焦：断言用顺序无关的正则，
+				// 标签里插了新属性不会误报。
+				if !regexp.MustCompile(`<div[^>]*id="floating-tree-search"[^>]*data-open="false"`).MatchString(body) {
 					t.Error("搜索框应默认收起（data-open=false）")
 				}
-				if !strings.Contains(body, `aria-controls="floating-tree-search" aria-expanded="false"`) {
+				if !regexp.MustCompile(`<div[^>]*id="floating-tree-search"[^>]*\binert\b`).MatchString(body) {
+					t.Error("收起态的搜索框应带 inert（否则 Tab 会落到看不见的输入框）")
+				}
+				if !regexp.MustCompile(`<button[^>]*aria-controls="floating-tree-search"[^>]*aria-expanded="false"`).MatchString(body) {
 					t.Error("搜索开关的初始 aria-expanded 应为 false")
+				}
+				// 默认态只能有一个来源（markup）：脚本里不能再写一份初始值，
+				// 也不该有把它自动打开的调用（那会让 markup 断言形同虚设）。
+				if strings.Contains(body, "let searchOpen =") {
+					t.Error("默认态不应在脚本里重复声明，应以 markup 的 data-open 为唯一来源")
+				}
+				if strings.Contains(body, "setSearchOpen(true)") || strings.Contains(body, "SEARCH_NARROW_MAX") {
+					t.Error("不应存在自动展开搜索框的逻辑（默认收起是唯一默认态）")
 				}
 				// 搜索框的语义必须是「搜索框」而不是凭据字段：否则页面里一旦有密码输入，
 				// Chrome 的密码管理器就会对着搜索框弹已存账号补全。
