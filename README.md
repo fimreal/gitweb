@@ -291,8 +291,9 @@ and the matched fragment highlighted; clearing the box (or pressing `Esc`) retur
 normal tree.
 
 - The search box starts collapsed in every layout — floating window, left/right dock, and the
-  bottom bar alike. Click the magnifier button in the title bar to open it; click again (or
-  press `Esc` in the box) to put it away. Collapsing also clears the query, so the tree never
+  bottom bar alike. Click the magnifier button in the title bar to open it, and click it again
+  to put it away. While the box is open, `Esc` only clears the query and returns to the full
+  tree — it does not collapse the box. Collapsing also clears the query, so the tree never
   looks like it is missing files.
 - The panel keeps its size when the box opens or closes — only the tree area grows or shrinks.
 

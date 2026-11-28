@@ -620,12 +620,18 @@ body {
     flex-shrink: 0;
     background: var(--panel-bg);
     overflow: hidden;
-    transition: grid-template-rows 0.24s var(--ease-apple), opacity 0.18s ease;
+    visibility: visible;
+    /* 展开侧 visibility 不延迟：内容要立刻可见，高度动画才看得到 */
+    transition: grid-template-rows 0.24s var(--ease-apple), opacity 0.18s ease, visibility 0s;
 }
 .floating-tree-search[data-open="false"] {
     grid-template-rows: 0fr;
     opacity: 0;
     pointer-events: none;
+    /* 收起后连可见性一起关掉：光靠 0 高度 + pointer-events 仍会留在 tab 顺序里。
+       visibility 延迟到高度动画结束再切，避免收起过程被裁掉。 */
+    visibility: hidden;
+    transition: grid-template-rows 0.24s var(--ease-apple), opacity 0.18s ease, visibility 0s linear 0.24s;
 }
 .ft-search-inner {
     min-height: 0;
