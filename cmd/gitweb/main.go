@@ -378,15 +378,21 @@ func currentVersion() string {
 	return "dev"
 }
 
-// normalizeVersion 把 "0.6.2"/"v0.6.2" 统一成 "v0.6.2"；无法当作版本号的返回空串。
+// normalizeVersion 把 "0.6.2"/"v0.6.2" 统一成 "v0.6.2"；不是发布 tag 形状的一律返回空串
+// （调用方据此退回 dev、不做版本比较）。这一条挡住三类输入：
+//   - 本地构建的 dev / devel / unknown；
+//   - workflow_dispatch 构建注入的 GITHUB_REF_NAME=main（否则会显示 vmain）；
+//   - go install <module>@<commit> 的伪版本 v0.0.0-2023...，它会被解析成 0.0.0 而误判成「比 latest 旧」。
 func normalizeVersion(v string) string {
 	v = strings.TrimSpace(v)
-	switch v {
-	case "", "dev", "devel", "(devel)", "unknown":
+	if v == "" {
 		return ""
 	}
 	if !strings.HasPrefix(v, "v") {
 		v = "v" + v
+	}
+	if !upgrade.IsReleaseTag(v) {
+		return ""
 	}
 	return v
 }
