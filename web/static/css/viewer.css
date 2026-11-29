@@ -638,8 +638,8 @@ body {
     overflow: hidden;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: 8px;
+    padding: 10px 12px;
     border-bottom: 1px solid var(--border);
 }
 .floating-tree-search[data-open="false"] .ft-search-inner {
@@ -653,29 +653,37 @@ body {
 .floating-tree-btn.search-toggle.open { color: var(--accent); background: var(--accent-soft); }
 
 .ft-search-icon {
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     flex-shrink: 0;
     color: var(--secondary);
-    opacity: 0.85;
+    transition: color 0.18s ease;
 }
+/* 聚焦时放大镜跟着点亮，与输入框的强调态呼应 */
+.ft-search-inner:focus-within .ft-search-icon { color: var(--accent); }
+
 .ft-search-input {
     flex: 1;
     min-width: 0;
-    padding: 5px 8px;
+    padding: 0.55rem 0.75rem;
     font: inherit;
-    font-size: 0.893rem;
+    font-size: 0.9rem;
     color: var(--fg);
-    background: var(--code-bg);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
+    background: var(--input-bg);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
     outline: none;
-    transition: border-color 0.15s ease;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
     -webkit-appearance: none;
     appearance: none;
 }
-.ft-search-input::placeholder { color: var(--secondary); opacity: 0.8; }
-.ft-search-input:focus { border-color: var(--accent); }
+.ft-search-input::placeholder { color: var(--secondary); opacity: 0.7; }
+/* 聚焦：描边转强调色并加一圈柔和光环，背景提亮一档，字段脱离面板"浮"起来 */
+.ft-search-input:focus {
+    background: var(--bg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
 /* 原生 search 清除叉与自定义按钮重复，统一收掉 */
 .ft-search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 
