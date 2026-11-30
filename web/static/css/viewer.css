@@ -659,7 +659,7 @@ body {
     color: var(--secondary);
     transition: color 0.18s ease;
 }
-/* 聚焦时放大镜跟着点亮，与输入框的强调态呼应 */
+/* 聚焦时图标变为强调色，与输入框的强调态呼应 */
 .ft-search-inner:focus-within .ft-search-icon { color: var(--accent); }
 
 .ft-search-input {
@@ -677,8 +677,8 @@ body {
     -webkit-appearance: none;
     appearance: none;
 }
-.ft-search-input::placeholder { color: var(--secondary); opacity: 0.7; }
-/* 聚焦：描边转强调色并加一圈柔和光环，背景提亮一档，字段脱离面板"浮"起来 */
+.ft-search-input::placeholder { color: var(--secondary); opacity: 0.85; }
+/* 聚焦时加 3px 半透明强调色描边（box-shadow），并加深边框 */
 .ft-search-input:focus {
     background: var(--bg);
     border-color: var(--accent);
