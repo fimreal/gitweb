@@ -1397,6 +1397,7 @@
     // 两种布局下都留了一个「凭空多占一行」的默认值，不如统一收起、按需打开。
     // 初始值不在这里写死：默认态只有 markup 的 data-open 一个来源，脚本只读取它。
     let searchOpen;
+    let searchFocusTimer = null;
 
     function setSearchOpen(open, opts) {
         opts = opts || {};
@@ -1406,6 +1407,8 @@
         const clear = document.getElementById('tree-search-clear');
         if (!wrap) return;
         searchOpen = !!open;
+        // 必须在设 inert 之前判断是否持有焦点：不能依赖「UA 设 inert 不立即移焦」的实现细节。
+        const hadFocus = !searchOpen && !!document.activeElement && wrap.contains(document.activeElement);
         wrap.dataset.open = searchOpen ? 'true' : 'false';
         // 收起时整块退出 tab 顺序与无障碍树：否则按 Tab 会落到看不见的输入框，
         // 敲字还会静默过滤目录树——正是「收起时清空关键词」要避免的现象。
@@ -1417,15 +1420,24 @@
             toggle.setAttribute('aria-expanded', searchOpen ? 'true' : 'false');
         }
         if (!searchOpen) {
-            const hadFocus = !!document.activeElement && wrap.contains(document.activeElement);
+            // 展开时的延迟聚焦必须显式取消，不靠 inert 兜底
+            clearTimeout(searchFocusTimer);
+            searchFocusTimer = null;
             // 收起 = 回到完整目录树：留着关键词会让树看起来缺文件
             if (input && input.value) input.value = '';
             if (clear) clear.hidden = true;
             if (treeQuery) { treeQuery = ''; renderFilteredTree(); }
             // 焦点原本在输入框里时交还给开关，别让它掉到 body 上
             if (hadFocus && toggle) toggle.focus();
-        } else if (opts.focus && input) {
-            setTimeout(() => input.focus(), 180); // 等高度动画把输入框露出来
+        } else {
+            clearTimeout(searchFocusTimer);
+            searchFocusTimer = null;
+            if (opts.focus && input) {
+                searchFocusTimer = setTimeout(() => {
+                    searchFocusTimer = null;
+                    input.focus();
+                }, 180); // 等高度动画把输入框露出来
+            }
         }
     }
 

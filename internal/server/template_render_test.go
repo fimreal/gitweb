@@ -107,12 +107,16 @@ func TestEveryPageIncludesSharedHead(t *testing.T) {
 					t.Error("搜索开关的初始 aria-expanded 应为 false")
 				}
 				// 默认态只能有一个来源（markup）：脚本里不能再写一份初始值，
-				// 也不该有把它自动打开的调用（那会让 markup 断言形同虚设）。
+				// 且 setSearchOpen( 目前只能出现 2 处（定义 + toggle 点击回调），
+				// 用调用点计数替代字面量匹配：既防止换参数绕过，也避免将来做主动展开时指向错误。
 				if strings.Contains(body, "let searchOpen =") {
 					t.Error("默认态不应在脚本里重复声明，应以 markup 的 data-open 为唯一来源")
 				}
-				if strings.Contains(body, "setSearchOpen(true)") || strings.Contains(body, "SEARCH_NARROW_MAX") {
-					t.Error("不应存在自动展开搜索框的逻辑（默认收起是唯一默认态）")
+				if n := strings.Count(body, "setSearchOpen("); n != 2 {
+					t.Errorf("setSearchOpen( 出现 %d 次，应为 2 次（定义 + toggle 点击回调）", n)
+				}
+				if strings.Contains(body, "SEARCH_NARROW_MAX") {
+					t.Error("不应残留按面板宽度分档的死常量 SEARCH_NARROW_MAX")
 				}
 				// 搜索框的语义必须是「搜索框」而不是凭据字段：否则页面里一旦有密码输入，
 				// Chrome 的密码管理器就会对着搜索框弹已存账号补全。
