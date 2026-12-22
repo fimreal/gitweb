@@ -110,14 +110,48 @@ func TestResolveUnknownTag(t *testing.T) {
 	}
 }
 
+func TestIsReleaseTag(t *testing.T) {
+	cases := []struct {
+		tag  string
+		want bool
+	}{
+		{"v0.7.1", true},
+		{"v1.2.3", true},
+		{"v1.2.3-rc1", true},
+		{"v1.2.3-rc.1", true},
+		{"v1.2.3-alpha-1", false},                       // pre 含 '-'，按边界不参与比较
+		{"v1.2.3+build.7", false},                       // 含 build metadata '+'，按边界不参与比较
+		{"v0.0.0-20231128120000-abcdef123456", false},   // go 模块伪版本
+		{"v1.2.3-0.20231128120000-abcdef123456", false}, // 带预发布段的伪版本
+		{"v1.2.3-pre.0.20231128120000-abcdef123456", false},
+		{"1.2.3", false},
+		{"v1.2", false},
+		{"dev", false},
+		{"main", false},
+		{"../../etc/passwd", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsReleaseTag(tc.tag); got != tc.want {
+			t.Errorf("IsReleaseTag(%q) = %v, want %v", tc.tag, got, tc.want)
+		}
+	}
+}
+
 func TestResolveRejectsMalformedTag(t *testing.T) {
 	var seen []string
 	srv := taggedReleaseServer(t, "v0.6.1", elfBinary(62), &seen)
-	opts := upgradeOpts(srv, filepath.Join(t.TempDir(), "gitweb"), "linux", "amd64")
-	opts.Tag = "../../etc/passwd"
-
-	if _, err := Resolve(context.Background(), opts); err == nil {
-		t.Fatal("want error for malformed tag, got nil")
+	for _, bad := range []string{
+		"../../etc/passwd",
+		"v1.2.3-alpha-1",
+		"v1.2.3+build.7",
+		"v0.0.0-20231128120000-abcdef123456",
+	} {
+		opts := upgradeOpts(srv, filepath.Join(t.TempDir(), "gitweb"), "linux", "amd64")
+		opts.Tag = bad
+		if _, err := Resolve(context.Background(), opts); err == nil {
+			t.Errorf("Resolve(%q) = nil, want error", bad)
+		}
 	}
 	if len(seen) != 0 {
 		t.Fatalf("malformed tag must not reach the network, saw %v", seen)

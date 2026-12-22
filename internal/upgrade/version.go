@@ -118,17 +118,17 @@ func parseVersion(s string) (version, bool) {
 	return out, true
 }
 
-// pseudoVersionRe 匹配 go 模块伪版本的后缀（v0.0.0-20231128120000-abcdef123456，
-// 或带预发布段的 v1.2.3-pre.0.20231128120000-abcdef123456）。伪版本指向的是某个提交，
-// 不是发布出来的 tag，跟 release 之间没有可比性，必须排除在版本比较之外。
-var pseudoVersionRe = regexp.MustCompile(`-(?:\d{14}|[0-9A-Za-z.]+\.[0-9]+\.\d{14})-[0-9a-f]{12}$`)
+// releaseTagRe 限定合法 release tag 的形态：vX.Y.Z[-pre]，其中 pre 仅含字母、
+// 数字与点号（不含 '-' 与 '+'）。--version 会被拼进 API 路径，也共用这一定义做收敛。
+var releaseTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$`)
 
-// IsReleaseTag 报告 s 是否是可按语义化版本比较的 release tag（vX.Y.Z，可带预发布后缀）。
-// 伪版本刻意不算：go install <module>@<commit> 得到的 v0.0.0-2023... 会被 parseVersion
-// 解析成 0.0.0，从而被判成「比 latest 旧」——那类构建不该进入降级判断，应退回 dev。
+// IsReleaseTag 报告 s 是否是合法且可按语义化版本比较的 release tag。
+//
+// 边界：只接受 vX.Y.Z[-pre]，pre 不含 '-' / '+'，因此 v1.2.3-alpha-1 和
+// v1.2.3+build.7 不参与版本比较（也不会被 --version 接受）。
+// 该 tag 形状天然排除伪版本（go install <module>@<commit> 得到的
+// v0.0.0-20231128120000-abcdef123456 等后缀带第二段 '-'），避免它们被
+// parseVersion 解析成 0.0.0 后误判成「比 latest 旧」，应退回 dev。
 func IsReleaseTag(s string) bool {
-	if !releaseTagRe.MatchString(s) {
-		return false
-	}
-	return !pseudoVersionRe.MatchString(s)
+	return releaseTagRe.MatchString(s)
 }

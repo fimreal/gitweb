@@ -305,10 +305,6 @@ type releaseAsset struct {
 	hasChecksum bool
 }
 
-// releaseTagRe 限定 --version 的形状：必须是 vX.Y.Z（可带预发布后缀）。
-// tag 会被拼进 API 路径，先按白名单字符收敛，避免把任意串当路径段。
-var releaseTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$`)
-
 // fetchRelease 查询目标 release：Tag 为空取最新，否则按 tag 取指定版本。
 // 选出当前平台 asset 的 API 下载地址、可选校验和 sidecar 与可选 digest。
 func fetchRelease(ctx context.Context, opts Options, client *http.Client, base *url.URL) (Release, error) {
@@ -316,7 +312,7 @@ func fetchRelease(ctx context.Context, opts Options, client *http.Client, base *
 	tag := strings.TrimSpace(opts.Tag)
 	api := fmt.Sprintf("%s/repos/%s/releases/latest", opts.BaseURL, opts.Repo)
 	if tag != "" {
-		if !releaseTagRe.MatchString(tag) {
+		if !IsReleaseTag(tag) {
 			return rel, errors.New("invalid target version (expected a release tag like v1.2.3)")
 		}
 		api = fmt.Sprintf("%s/repos/%s/releases/tags/%s", opts.BaseURL, opts.Repo, url.PathEscape(tag))
