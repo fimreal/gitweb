@@ -1,11 +1,14 @@
 package provider
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -162,9 +165,90 @@ func TestFetchStreamAsksForIdentity(t *testing.T) {
 	}
 }
 
-// TestFetchStreamRefusesEncodedBody 上游无视 identity 时宁可报错：透明解压只覆盖
-// client 自己加的头，覆盖不到我们手工加的那个。
-func TestFetchStreamRefusesEncodedBody(t *testing.T) {
+// TestFetchStreamDecodesGzipBody 上游/代理无视 identity 仍回 gzip 时，流式路径
+// 必须解压后再转发（此前直接报 Content-Encoding 错误，在服务端表现为 502）。
+// 压缩后的 Content-Length 不能当解压后长度用，必须置 -1。
+func TestFetchStreamDecodesGzipBody(t *testing.T) {
+	plain := []byte("package main\n\nfunc main() {}\n")
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+		w.Write(compressed.Bytes())
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 1<<20)
+	st, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "main.go", nil)
+	if err != nil {
+		t.Fatalf("FetchStream: %v", err)
+	}
+	defer st.Body.Close()
+	if st.ContentLength != -1 {
+		t.Errorf("ContentLength = %d, want -1 for decoded body", st.ContentLength)
+	}
+	got, err := io.ReadAll(st.Body)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Errorf("decoded body = %q, want %q", got, plain)
+	}
+}
+
+// TestFetchStreamAcceptsIdentityEncoding 部分代理会显式回显
+// Content-Encoding: identity；这是无压缩的同义词，不能当成压缩字节拒绝。
+func TestFetchStreamAcceptsIdentityEncoding(t *testing.T) {
+	plain := []byte("package main\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "identity")
+		w.Write(plain)
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 1<<20)
+	st, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "main.go", nil)
+	if err != nil {
+		t.Fatalf("FetchStream: %v", err)
+	}
+	defer st.Body.Close()
+	got, err := io.ReadAll(st.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Errorf("body = %q, want %q", got, plain)
+	}
+}
+
+// TestFetchStreamRejectsUnsupportedEncoding 无法解码的编码（如 br）必须返回
+// 可识别的 ErrUnsupportedEncoding，并由上层给出明确原因，而不是含糊 502。
+func TestFetchStreamRejectsUnsupportedEncoding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "br")
+		w.Write([]byte("not-brotli"))
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 1<<20)
+	_, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "f.go", nil)
+	if !errors.Is(err, ErrUnsupportedEncoding) {
+		t.Fatalf("err = %v, want ErrUnsupportedEncoding", err)
+	}
+	if !strings.Contains(err.Error(), "Content-Encoding=br") {
+		t.Errorf("err = %v, want it to name Content-Encoding=br", err)
+	}
+}
+
+// TestFetchStreamRefusesMalformedGzip 声称 gzip 但内容损坏时明确报编码错误。
+func TestFetchStreamRefusesMalformedGzip(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Write([]byte("not-really-gzip"))
@@ -172,11 +256,8 @@ func TestFetchStreamRefusesEncodedBody(t *testing.T) {
 	defer srv.Close()
 
 	m := newTestManager(t, 1<<20)
-	_, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "f.txt", nil)
-	if err == nil {
-		t.Fatal("expected refusal for an encoded body, got nil")
-	}
-	if !strings.Contains(err.Error(), "Content-Encoding") {
-		t.Errorf("err = %v, want it to name Content-Encoding", err)
+	_, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "f.go", nil)
+	if !errors.Is(err, ErrUnsupportedEncoding) || !strings.Contains(err.Error(), "gzip") {
+		t.Fatalf("err = %v, want ErrUnsupportedEncoding naming gzip", err)
 	}
 }

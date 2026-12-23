@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 )
@@ -63,16 +62,8 @@ func fetchGitHubTree(ctx context.Context, client *http.Client, b providerBase, g
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		// 私有仓库无凭据时 GitHub 统一返回 404，视为需要鉴权以触发前端凭据输入
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("github api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "github", auth); err != nil {
+		return nil, err
 	}
 
 	var result struct {
@@ -127,15 +118,8 @@ func fetchGitLabTree(ctx context.Context, client *http.Client, b providerBase, g
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitlab api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "gitlab", auth); err != nil {
+		return nil, err
 	}
 
 	var result []struct {
@@ -186,15 +170,8 @@ func fetchGiteaTree(ctx context.Context, client *http.Client, b providerBase, gi
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitea api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "gitea", auth); err != nil {
+		return nil, err
 	}
 
 	var result struct {
@@ -269,12 +246,8 @@ func listGitHubBranches(ctx context.Context, client *http.Client, b providerBase
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("github api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "github", auth); err != nil {
+		return nil, err
 	}
 	var result []struct {
 		Name string `json:"name"`
@@ -309,15 +282,8 @@ func listGitLabBranches(ctx context.Context, client *http.Client, b providerBase
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitlab api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "gitlab", auth); err != nil {
+		return nil, err
 	}
 	var result []struct {
 		Name string `json:"name"`
@@ -351,15 +317,8 @@ func listGiteaBranches(ctx context.Context, client *http.Client, b providerBase,
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitea api returned %d: %s", resp.StatusCode, string(body))
+	if err := mapStatus(resp, "gitea", auth); err != nil {
+		return nil, err
 	}
 	var result []struct {
 		Name string `json:"name"`

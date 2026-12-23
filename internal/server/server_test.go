@@ -394,9 +394,11 @@ func TestSiteFileCachePresetAuthFallback(t *testing.T) {
 	if strings.Contains(w.Body.String(), content) {
 		t.Fatalf("other credential leaked preset-auth content: %q", w.Body.String())
 	}
-	// 同上：另一凭据被上游统一 404，三种 ref 形式各探测一次，1+3=4。
-	if got := atomic.LoadInt32(&upstreamHits); got != 4 {
-		t.Fatalf("upstream hits after other-credential fetch = %d, want 4 (must not share preset-auth cache entry)", got)
+	// 另一凭据被上游统一 404：三种 web raw ref 形式各探测一次，带凭据时
+	// 再回退探测一次 API raw 端点（部分 Gitea 的 web raw 不认 token 头），
+	// 1+3+1=5；关键是不能命中预置凭据的缓存条目。
+	if got := atomic.LoadInt32(&upstreamHits); got != 5 {
+		t.Fatalf("upstream hits after other-credential fetch = %d, want 5 (must not share preset-auth cache entry)", got)
 	}
 }
 
