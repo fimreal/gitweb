@@ -205,7 +205,8 @@ func escapeMarkdownRow(fields []string) []string {
 }
 
 func (r *Renderer) renderPlainText(content []byte) string {
-	escaped := strings.ReplaceAll(string(content), "<", "&lt;")
+	escaped := strings.ReplaceAll(string(content), "&", "&amp;")
+	escaped = strings.ReplaceAll(escaped, "<", "&lt;")
 	escaped = strings.ReplaceAll(escaped, ">", "&gt;")
 	return "<pre><code>" + escaped + "</code></pre>"
 }

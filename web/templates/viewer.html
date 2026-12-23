@@ -136,6 +136,9 @@
                             <!-- 文案=点击目标：默认不显示行号 → 「显示行号」 -->
                             <span class="si-label" data-en="Show line numbers" data-zh="显示行号">显示行号</span>
                         </button>
+                        <button class="settings-item" id="page-size-btn" role="menuitem" type="button" aria-haspopup="dialog">
+                            <span data-en="Lines per page" data-zh="每页行数">每页行数</span>
+                        </button>
                         <button class="settings-item" id="view-source-btn" role="menuitem" type="button" aria-pressed="false">
                             <svg class="si-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/></svg>
                             <svg class="si-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12l5-5"/><path d="M3 12l5 5"/><path d="M21 12l-5-5"/><path d="M21 12l-5 5"/><line x1="9" y1="12" x2="15" y2="12"/></svg>
@@ -181,7 +184,19 @@
         <div class="content-area" id="content-area">
             <div class="welcome" data-en="Click the folder icon at the bottom-right to browse files" data-zh="点右下角文件夹图标浏览文件">点右下角文件夹图标浏览文件</div>
         </div>
+        <div class="reading-bar" id="reading-bar"></div>
     </main>
+
+    <dialog class="viewer-reading-dialog" id="page-size-dialog" aria-labelledby="page-size-label">
+        <form method="dialog">
+            <label for="page-size-input" id="page-size-label" data-en="Lines per page (1–5000)" data-zh="每页行数（1–5000）">每页行数（1–5000）</label>
+            <input id="page-size-input" type="number" inputmode="numeric" min="1" max="5000" step="1" required autofocus>
+            <div class="page-size-actions">
+                <button type="submit" value="cancel" formnovalidate data-en="Cancel" data-zh="取消">取消</button>
+                <button type="submit" value="save" data-en="Apply" data-zh="应用">应用</button>
+            </div>
+        </form>
+    </dialog>
 
     <!-- 凭据输入弹窗（私有仓库运行时鉴权） -->
     <div class="auth-modal" id="auth-modal" style="display:none;">
@@ -347,6 +362,9 @@
         updateHiddenFilesBtn();
         updateLineNumbersBtn();
         updateLangToggleBtn();
+        document.querySelectorAll('[data-en-aria][data-zh-aria]').forEach(el => {
+            el.setAttribute('aria-label', lang === 'zh' ? el.dataset.zhAria : el.dataset.enAria);
+        });
     }
 
     // ---------- 语言切换：与首页共用 localStorage('lang') ----------
@@ -481,8 +499,9 @@
                 // 按当前 code 的实际行数生成行号；用 <br> 不靠谱，按 \n 切。
                 const lineCount = code.textContent.split('\n').length;
                 // 末尾若以 \n 结尾，textContent 会多算一个空行，与 <pre> 渲染一致，不扣减。
+                const start = Number(content.dataset.lineOffset || 0);
                 let nums = '';
-                for (let i = 1; i <= lineCount; i++) nums += (i) + '\n';
+                for (let i = 1; i <= lineCount; i++) nums += (start + i) + '\n';
                 gutter.textContent = nums;
                 content.classList.add('with-gutter');
                 content.insertBefore(gutter, pre);
@@ -1549,9 +1568,10 @@
     // 源码模式下切换文件复用。图片无源码概念，调用方应自行跳过。
     async function loadFileSource(path) {
         const area = document.getElementById('content-area');
+        document.getElementById('reading-bar').replaceChildren();
         const cached = contentCache.get(path, true);
         if (cached !== null) {
-            renderTextWithPagination(area, path, '<pre><code>' + escapeHtml(cached) + '</code></pre>');
+            renderTextWithPagination(area, path, cached, true);
             return;
         }
         showLoadingProgress(area, currentLang === 'zh' ? '加载源码...' : 'Loading source...');
@@ -1565,7 +1585,7 @@
             }
             const text = await readWithProgress(resp);
             contentCache.set(path, true, text);
-            renderTextWithPagination(area, path, '<pre><code>' + escapeHtml(text) + '</code></pre>');
+            renderTextWithPagination(area, path, text, true);
         } catch (err) {
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed: ' + err.message;
             area.innerHTML = '<div class="error">' + msg + '</div>';
@@ -1575,6 +1595,7 @@
 
     async function loadFile(path) {
         currentPath = path;
+        document.getElementById('reading-bar').replaceChildren();
         const area = document.getElementById('content-area');
         // 源码模式下切换文件：保持源码模式（图片无源码，走正常渲染）
         if (viewSourceMode && !/\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i.test(path)) {
@@ -1668,55 +1689,163 @@
         area.appendChild(iframe);
     }
 
-    // 前端分页：按渲染片段的行数切，每页 maxLines 行。
-    function renderTextWithPagination(area, path, html) {
-        // html 是后端渲染的片段（<pre><code>... 或 markdown 的 HTML）
-        // 检测是否为 <pre><code>（纯文本），按行切；markdown 内容不分页（避免截断标签）
-        if (html.startsWith('<pre><code>')) {
-            const raw = html.slice('<pre><code>'.length, html.length - '</code></pre>'.length);
-            const lines = raw.split('\n');
-            const maxLines = 1000;
-            if (lines.length <= maxLines) {
-                area.innerHTML = '<div class="code-container"><div class="code-content"><pre><code>' + raw + '</code></pre></div></div>';
-                applyLineNumbers();
-                return;
-            }
-            let page = 0;
-            const totalPages = Math.ceil(lines.length / maxLines);
-            function renderPage(p) {
-                const start = p * maxLines, end = Math.min(start + maxLines, lines.length);
-                const pageContent = lines.slice(start, end).join('\n');
-                const container = document.createElement('div');
-                container.className = 'code-container';
-                const zh = currentLang === 'zh';
-                const linesLabel = zh ? '行' : 'Lines';
-                const pageLabel = zh ? '第' : 'Page';
-                const pageMid = zh ? ' / ' + totalPages + ' 页' : ' / ' + totalPages;
-                const prevLabel = zh ? '上一页' : 'Prev';
-                const nextLabel = zh ? '下一页' : 'Next';
-                container.innerHTML = '<div class="code-header"><span class="code-filename">' + escapeHtml(path)
-                    + ' (' + linesLabel + ' ' + (start + 1) + '-' + end + ' / ' + lines.length + ')</span></div>'
-                    + '<div class="code-content"><pre><code>' + pageContent + '</code></pre></div>';
-                const pager = document.createElement('div');
-                pager.className = 'pagination';
-                pager.innerHTML = '<button ' + (p === 0 ? 'disabled' : '') + ' data-p="' + (p - 1) + '">' + prevLabel + '</button>'
-                    + '<span>' + pageLabel + ' ' + (p + 1) + pageMid + '</span>'
-                    + '<button ' + (p === totalPages - 1 ? 'disabled' : '') + ' data-p="' + (p + 1) + '">' + nextLabel + '</button>';
-                pager.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-                    const np = parseInt(b.dataset.p, 10);
-                    if (!isNaN(np)) renderPage(np);
-                }));
-                container.appendChild(pager);
-                area.innerHTML = '';
-                area.appendChild(container);
-                applyLineNumbers(); // 分页切页后重挂行号
-                area.scrollTop = 0;
-            }
-            renderPage(page);
-        } else {
-            // markdown 渲染结果：直接注入（不分页，goldmark 已是结构化 HTML）
-            area.innerHTML = '<div class="markdown-body">' + html + '</div>';
+    const LINES_PER_PAGE_KEY = 'gitweb_lines_per_page';
+    const pageSizeDialog = document.getElementById('page-size-dialog');
+    const pageSizeInput = document.getElementById('page-size-input');
+    let linesPerPage = 1000;
+    try {
+        const saved = Number(localStorage.getItem(LINES_PER_PAGE_KEY));
+        if (Number.isInteger(saved) && saved >= 1 && saved <= 5000) linesPerPage = saved;
+    } catch (_) { /* Storage may be unavailable. */ }
+
+    document.getElementById('page-size-btn').addEventListener('click', () => {
+        pageSizeInput.value = linesPerPage;
+        pageSizeDialog.showModal();
+    });
+    pageSizeDialog.querySelector('form').addEventListener('submit', event => {
+        if (event.submitter?.value !== 'save') return;
+        const value = pageSizeInput.valueAsNumber;
+        if (!Number.isInteger(value) || value < 1 || value > 5000) {
+            event.preventDefault();
+            return;
         }
+        linesPerPage = value;
+        try { localStorage.setItem(LINES_PER_PAGE_KEY, String(value)); } catch (_) { /* Keep the session value. */ }
+        document.querySelector('#content-area > .code-container')?.dispatchEvent(new Event('page-size-change'));
+    });
+    pageSizeDialog.addEventListener('close', () => document.getElementById('settings-trigger').focus());
+
+    function setReadingLabel(element, en, zh, aria = false) {
+        if (aria) {
+            element.dataset.enAria = en;
+            element.dataset.zhAria = zh;
+            element.setAttribute('aria-label', currentLang === 'zh' ? zh : en);
+        } else {
+            element.dataset.en = en;
+            element.dataset.zh = zh;
+            element.textContent = currentLang === 'zh' ? zh : en;
+        }
+    }
+
+    function focusReadingTarget(area, target, rect = target.getBoundingClientRect()) {
+        const top = document.querySelector('.viewer-header').getBoundingClientRect().bottom + 16;
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        area.scrollTop += rect.top - top;
+    }
+
+    function createContents(entries, navigate) {
+        if (!entries.length) return;
+        const toc = document.createElement('details');
+        toc.className = 'viewer-toc';
+        const summary = document.createElement('summary');
+        setReadingLabel(summary, 'Contents', '目录');
+        const list = document.createElement('ul');
+        list.className = 'viewer-toc-list';
+        entries.forEach(entry => {
+            const item = document.createElement('li');
+            item.style.setProperty('--toc-depth', entry.depth || 0);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'viewer-toc-item';
+            button.textContent = entry.label + (entry.line === undefined ? '' : ' · ' + (entry.line + 1));
+            button.addEventListener('click', () => { toc.open = false; navigate(entry); });
+            item.append(button);
+            list.append(item);
+        });
+        toc.append(summary, list);
+        toc.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && toc.open) { toc.open = false; summary.focus(); }
+        });
+        return toc;
+    }
+
+    function renderTextWithPagination(area, path, html, rawMode = false) {
+        const bar = document.getElementById('reading-bar');
+        bar.replaceChildren();
+        const isSource = rawMode || (html.startsWith('<pre><code>') && html.endsWith('</code></pre>'));
+        if (!isSource) {
+            area.innerHTML = '<div class="markdown-body">' + html + '</div>';
+            const root = area.querySelector('.markdown-body');
+            const entries = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(target => ({
+                target, label: target.textContent.trim(), depth: Number(target.tagName.slice(1)) - 1
+            })).filter(entry => entry.label);
+            const toc = createContents(entries, entry => focusReadingTarget(area, entry.target));
+            if (toc) bar.append(toc);
+            return;
+        }
+        const encoded = html.slice('<pre><code>'.length, html.length - '</code></pre>'.length);
+        const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+        const raw = rawMode ? html : encoded.replace(/&(?:amp|lt|gt);/g, entity => entities[entity]);
+        const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+        if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+        let page = 1;
+        let collapsed = false;
+        const headings = [];
+        const declaration = /^(?:(?:export|default|async|pub|public|abstract)\s+)*(?:function|class|interface|type|enum|struct|trait|def|func|fn)\s+[\w$]+/;
+        const section = /^(?:#{1,6}\s+|\[[^\]]+\]\s*$|(?:(?:\/\/|#|\/\*|<!--)\s*(?:[-=#]+\s*|(?:MARK|region|section)\b)))/i;
+        const anchor = /^(?:<h[1-6]\b|<[a-z][\w:-]*\b[^>]*\sid\s*=)/i;
+        lines.forEach((line, index) => {
+            const title = line.trim();
+            if (title && (declaration.test(title) || section.test(title) || anchor.test(title))) headings.push({ line: index, label: title.slice(0, 100) });
+        });
+        function renderPage(requested, focusPage = false) {
+            const perPage = linesPerPage;
+            const total = Math.ceil(lines.length / perPage);
+            page = Math.max(1, Math.min(total, requested));
+            const start = (page - 1) * perPage, end = Math.min(start + perPage, lines.length);
+            const container = document.createElement('div'); container.className = 'code-container';
+            container.innerHTML = '<div class="code-header"><span class="code-filename">' + escapeHtml(path) + ' (' + (currentLang === 'zh' ? '行 ' : 'Lines ') + (start + 1) + '-' + end + ' / ' + lines.length + ')</span></div><div class="code-content" data-line-offset="' + start + '"><pre><code>' + escapeHtml(lines.slice(start, end).join('\n')) + '</code></pre></div>';
+            area.replaceChildren(container); applyLineNumbers();
+            if (total > 1) {
+                const controls = document.createElement('nav');
+                controls.className = 'reading-controls';
+                setReadingLabel(controls, 'Page navigation', '分页导航', true);
+                const previous = document.createElement('button'); previous.type = 'button'; previous.disabled = page === 1; setReadingLabel(previous, 'Prev', '上一页');
+                const label = document.createElement('label'); label.className = 'pagination-page';
+                const input = document.createElement('input'); input.type = 'text'; input.inputMode = 'numeric'; input.value = page; setReadingLabel(input, 'Page number', '页码', true);
+                const count = document.createElement('span'); count.textContent = '/ ' + total; label.append(input, count);
+                const next = document.createElement('button'); next.type = 'button'; next.disabled = page === total; setReadingLabel(next, 'Next', '下一页');
+                const collapse = document.createElement('button'); collapse.type = 'button'; collapse.className = 'reading-collapse';
+                const syncCollapse = () => {
+                    controls.classList.toggle('collapsed', collapsed);
+                    collapse.textContent = collapsed ? '⌃ ' + page + '/' + total : '⌄';
+                    collapse.setAttribute('aria-expanded', String(!collapsed));
+                    if (collapsed) setReadingLabel(collapse, 'Expand page navigation', '展开分页栏', true);
+                    else setReadingLabel(collapse, 'Collapse page navigation', '收起分页栏', true);
+                };
+                syncCollapse();
+                previous.addEventListener('click', () => renderPage(page - 1, true)); next.addEventListener('click', () => renderPage(page + 1, true));
+                const validate = () => { const value = Number(input.value); if (/^\d+$/.test(input.value) && value >= 1 && value <= total && value !== page) renderPage(value, true); else input.value = page; };
+                input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); validate(); } }); input.addEventListener('blur', validate);
+                collapse.addEventListener('click', () => { collapsed = !collapsed; syncCollapse(); });
+                controls.append(previous, label, next, collapse);
+                bar.querySelector('.reading-controls')?.remove();
+                bar.prepend(controls);
+            }
+            if (total === 1) bar.querySelector('.reading-controls')?.remove();
+            container.addEventListener('page-size-change', () => renderPage(Math.floor(start / linesPerPage) + 1));
+            area.scrollTop = 0;
+            const code = container.querySelector('code');
+            code.tabIndex = -1;
+            if (focusPage) code.focus({ preventScroll: true });
+        }
+
+        const toc = createContents(headings, entry => {
+            const targetPage = Math.floor(entry.line / linesPerPage) + 1;
+            if (targetPage !== page) renderPage(targetPage);
+            const code = area.querySelector('.code-container code');
+            const offset = lines.slice((targetPage - 1) * linesPerPage, entry.line)
+                .reduce((sum, line) => sum + line.length + 1, 0);
+            const node = code.firstChild;
+            if (!node) return;
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + 1);
+            focusReadingTarget(area, code, range.getBoundingClientRect());
+        });
+        if (toc) bar.append(toc);
+        renderPage(page);
     }
 
     // ---------- 首屏：自动加载 README ----------
@@ -2112,15 +2241,13 @@
             if (!contentArea) return;
             clearContentInset();
             const w = win.offsetWidth, h = win.offsetHeight;
-            if (side === 'left')  contentArea.style.paddingLeft   = (w + 12) + 'px';
-            if (side === 'right') contentArea.style.paddingRight  = (w + 12) + 'px';
-            if (side === 'bottom') contentArea.style.paddingBottom = (h + 12) + 'px';
+            if (side === 'left') contentArea.style.setProperty('--reading-left', (w + 12) + 'px');
+            if (side === 'right') contentArea.style.setProperty('--reading-right', (w + 12) + 'px');
+            if (side === 'bottom') contentArea.style.setProperty('--reading-bottom', (h + 12) + 'px');
         }
         function clearContentInset() {
             if (!contentArea) return;
-            contentArea.style.paddingLeft = '';
-            contentArea.style.paddingRight = '';
-            contentArea.style.paddingBottom = '';
+            ['--reading-left', '--reading-right', '--reading-bottom'].forEach(key => contentArea.style.removeProperty(key));
         }
 
         // ---- 停靠态拖边缘改宽/高 ----
