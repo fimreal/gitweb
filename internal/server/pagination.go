@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -41,11 +41,15 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 		return stream.Body, nil
 	})
 	if err != nil {
-		status, message := textPageError(err)
-		if status == http.StatusGatewayTimeout || errors.Is(err, provider.ErrUpstream419) {
-			c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(status))
+		info := textPageErrorInfo(err)
+		log.Printf("[fetch-error] status=%d upstream=%d err=%v", info.Status, info.UpstreamCode, err)
+		if info.UpstreamCode != 0 {
+			c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(info.UpstreamCode))
 		}
-		c.JSON(status, gin.H{"error": message})
+		if errors.Is(err, provider.ErrRateLimited) || errors.Is(err, cache.ErrTextBusy) {
+			c.Header("Retry-After", "1")
+		}
+		c.JSON(info.Status, gin.H{"error": info.Message})
 		return
 	}
 	defer f.Close()
@@ -108,29 +112,12 @@ func paginationValue(value string, fallback, maxValue int) (int, error) {
 	return int(max(1, min(int64(maxValue), n))), nil
 }
 
-func textPageError(err error) (int, string) {
+func textPageErrorInfo(err error) fetchErrorInfo {
 	switch {
-	case errors.Is(err, provider.ErrAuthRequired):
-		return http.StatusUnauthorized, "authentication required"
-	case errors.Is(err, provider.ErrNotFound):
-		return http.StatusNotFound, "file not found"
 	case errors.Is(err, cache.ErrTextTooLarge):
-		return http.StatusRequestEntityTooLarge, "file exceeds the text preview disk limit (128 MiB)"
-	case errors.Is(err, provider.ErrTooLarge):
-		return http.StatusRequestEntityTooLarge, "file exceeds cache.max_file_size"
-	case errors.Is(err, provider.ErrRateLimited):
-		return http.StatusTooManyRequests, "upstream rate limit exceeded"
-	case errors.Is(err, provider.ErrUpstream419):
-		return http.StatusBadGateway, "upstream raw service or proxy returned HTTP 419"
+		return fetchErrorInfo{Status: http.StatusRequestEntityTooLarge, Message: "file exceeds the text preview disk limit (128 MiB)"}
 	case errors.Is(err, cache.ErrTextBusy):
-		return http.StatusServiceUnavailable, "text preview cache is busy, please retry"
+		return fetchErrorInfo{Status: http.StatusServiceUnavailable, Message: "text preview cache is busy, please retry"}
 	}
-	var timeout net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
-		return http.StatusGatewayTimeout, "upstream download timed out, check fetch.timeout and the repository service"
-	}
-	if errors.Is(err, context.Canceled) {
-		return http.StatusRequestTimeout, "request canceled"
-	}
-	return http.StatusBadGateway, "failed to download upstream file"
+	return classifyFetchError(err)
 }

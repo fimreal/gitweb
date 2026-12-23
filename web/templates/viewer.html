@@ -316,7 +316,7 @@
         if (resp.status === 429) {
             return currentLang === 'zh' ? '请求过于频繁，请稍后再试' : 'Too many requests, please try again later';
         }
-        if (resp.headers.get('X-Gitweb-Upstream-Error') === '502') return currentLang === 'zh' ? '仓库服务或其代理返回 HTTP 419' : 'The repository service or its proxy returned HTTP 419';
+        if (resp.headers.get('X-Gitweb-Upstream-Error') === '419') return currentLang === 'zh' ? '仓库服务或其代理返回 HTTP 419' : 'The repository service or its proxy returned HTTP 419';
         if (resp.status === 504) return currentLang === 'zh' ? '下载超时，请检查代理或仓库服务' : 'Download timed out; check the proxy or repository service';
         if (resp.status === 413) return currentLang === 'zh' ? '文件超过服务端大小限制' : 'File exceeds the server size limit';
         if (resp.status === 503) return currentLang === 'zh' ? '服务暂忙，请稍后重试' : 'Service busy, please retry shortly';

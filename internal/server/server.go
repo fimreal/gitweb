@@ -491,14 +491,9 @@ func (s *Server) handleGetTree(c *gin.Context) {
 	// ?ref= 用于 viewer 临时切换分支：覆盖 site.Ref，但不写入 state。
 	ref := effectiveRef(c, site.Ref)
 
-	tree, err := s.provider.FetchTree(context.Background(), site.Provider, site.GitURL, ref, auth)
+	tree, err := s.provider.FetchTree(c.Request.Context(), site.Provider, site.GitURL, ref, auth)
 	if err != nil {
-		if errors.Is(err, provider.ErrAuthRequired) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
-			return
-		}
-		log.Printf("[tree-error] pathid=%s provider=%s giturl=%s ref=%s err=%v", pathID, site.Provider, site.GitURL, ref, err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to fetch tree: " + err.Error()})
+		writeProviderJSONError(c, err, "failed to fetch tree")
 		return
 	}
 
@@ -518,13 +513,9 @@ func (s *Server) handleListBranches(c *gin.Context) {
 
 	auth := authFromHeader(c, site.Auth)
 
-	branches, err := s.provider.ListBranches(context.Background(), site.Provider, site.GitURL, auth)
+	branches, err := s.provider.ListBranches(c.Request.Context(), site.Provider, site.GitURL, auth)
 	if err != nil {
-		if errors.Is(err, provider.ErrAuthRequired) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
-			return
-		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to list branches: " + err.Error()})
+		writeProviderJSONError(c, err, "failed to list branches")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"branches": branches, "current": site.Ref})
@@ -584,14 +575,7 @@ func (s *Server) handleSearchRefs(c *gin.Context) {
 	// 用请求自带的 context：前端 AbortController 掐断请求时，上游查询也跟着取消。
 	refs, truncated, err := s.provider.SearchRefs(c.Request.Context(), site.Provider, site.GitURL, auth, query, limit)
 	if err != nil {
-		switch {
-		case errors.Is(err, provider.ErrAuthRequired):
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
-		case errors.Is(err, provider.ErrRateLimited):
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many requests, please try again later"})
-		default:
-			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to search refs: " + err.Error()})
-		}
+		writeProviderJSONError(c, err, "failed to search refs")
 		return
 	}
 	if refs == nil {
@@ -902,9 +886,19 @@ func (s *Server) serveContent(c *gin.Context, filepath string, content []byte) {
 }
 
 func (s *Server) serveFetchError(c *gin.Context, err error) {
-	if status, message := textPageError(err); status == http.StatusGatewayTimeout || errors.Is(err, provider.ErrUpstream419) {
-		c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(status))
-		c.HTML(status, "error.html", gin.H{"Code": status, "Message": message})
+	info := classifyFetchError(err)
+	log.Printf("[fetch-error] status=%d upstream=%d err=%v", info.Status, info.UpstreamCode, err)
+	if info.UpstreamCode != 0 {
+		c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(info.UpstreamCode))
+	}
+	if errors.Is(err, provider.ErrAuthRequired) {
+		// 401 让前端探测到并弹出凭据输入框
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if errors.Is(err, provider.ErrRateLimited) {
+		c.Header("Retry-After", "1")
+		c.JSON(info.Status, gin.H{"error": info.Message})
 		return
 	}
 	if errors.Is(err, provider.ErrNotFound) {
@@ -914,11 +908,6 @@ func (s *Server) serveFetchError(c *gin.Context, err error) {
 		})
 		return
 	}
-	if errors.Is(err, provider.ErrAuthRequired) {
-		// 401 让前端探测到并弹出凭据输入框
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
-		return
-	}
 	if errors.Is(err, provider.ErrTooLarge) {
 		c.HTML(http.StatusRequestEntityTooLarge, "error.html", gin.H{
 			"Code":    413,
@@ -926,14 +915,28 @@ func (s *Server) serveFetchError(c *gin.Context, err error) {
 		})
 		return
 	}
-	if errors.Is(err, provider.ErrRateLimited) {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate limit exceeded for this host, please try again later"})
-		return
-	}
-	c.HTML(http.StatusBadGateway, "error.html", gin.H{
-		"Code":    502,
-		"Message": "Failed to fetch file: " + err.Error(),
+	c.HTML(info.Status, "error.html", gin.H{
+		"Code":    info.Status,
+		"Message": info.Message,
 	})
+}
+
+// writeProviderJSONError responds to JSON API endpoints with the classified
+// provider error status and a message that names the failing layer.
+func writeProviderJSONError(c *gin.Context, err error, action string) {
+	info := classifyFetchError(err)
+	log.Printf("[provider-api-error] action=%s status=%d upstream=%d err=%v", action, info.Status, info.UpstreamCode, err)
+	if info.UpstreamCode != 0 {
+		c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(info.UpstreamCode))
+	}
+	message := action + ": " + info.Message
+	if errors.Is(err, provider.ErrAuthRequired) {
+		message = "authentication required"
+	}
+	if errors.Is(err, provider.ErrRateLimited) {
+		c.Header("Retry-After", "1")
+	}
+	c.JSON(info.Status, gin.H{"error": message})
 }
 
 // authFromHeader 从请求的 Authorization 头解析凭据，用于私有仓库运行时鉴权。

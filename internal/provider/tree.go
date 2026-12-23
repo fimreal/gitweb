@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 )
@@ -46,34 +45,11 @@ func fetchGitHubTree(ctx context.Context, client *http.Client, b providerBase, g
 	_, gitHost, _ := probeHost(gitURL)
 
 	apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/git/trees/%s?recursive=1", owner, repo, ref))
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	applyAuth(req, "github", auth)
-
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "github", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		// 私有仓库无凭据时 GitHub 统一返回 404，视为需要鉴权以触发前端凭据输入
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("github api returned %d: %s", resp.StatusCode, string(body))
-	}
 
 	var result struct {
 		Tree []struct {
@@ -110,33 +86,11 @@ func fetchGitLabTree(ctx context.Context, client *http.Client, b providerBase, g
 	encodedProject := url.PathEscape(projectPath)
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/tree?ref=%s&recursive=true&per_page=1000",
 		scheme, host, encodedProject, url.QueryEscape(ref))
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	applyAuth(req, "gitlab", auth)
-
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "gitlab", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitlab api returned %d: %s", resp.StatusCode, string(body))
-	}
 
 	var result []struct {
 		Path string `json:"path"`
@@ -169,33 +123,11 @@ func fetchGiteaTree(ctx context.Context, client *http.Client, b providerBase, gi
 
 	apiURL := fmt.Sprintf("%s://%s/api/v1/repos/%s/%s/git/trees/%s?recursive=true",
 		scheme, host, owner, repo, ref)
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	applyAuth(req, "gitea", auth)
-
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "gitea", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitea api returned %d: %s", resp.StatusCode, string(body))
-	}
 
 	var result struct {
 		Tree []struct {
@@ -256,26 +188,11 @@ func listGitHubBranches(ctx context.Context, client *http.Client, b providerBase
 	_, gitHost, _ := probeHost(gitURL)
 	// per_page=100 覆盖绝大多数仓库；分页暂不支持（YAGNI）。
 	apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/branches?per_page=100", owner, repo))
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	applyAuth(req, "github", auth)
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "github", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("github api returned %d: %s", resp.StatusCode, string(body))
-	}
 	var result []struct {
 		Name string `json:"name"`
 	}
@@ -296,29 +213,11 @@ func listGitLabBranches(ctx context.Context, client *http.Client, b providerBase
 	}
 	project := url.PathEscape(projectPath)
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/branches?per_page=100", scheme, host, project)
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	applyAuth(req, "gitlab", auth)
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "gitlab", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitlab api returned %d: %s", resp.StatusCode, string(body))
-	}
 	var result []struct {
 		Name string `json:"name"`
 	}
@@ -338,29 +237,11 @@ func listGiteaBranches(ctx context.Context, client *http.Client, b providerBase,
 		return nil, err
 	}
 	apiURL := fmt.Sprintf("%s://%s/api/v1/repos/%s/%s/branches?limit=100", scheme, host, owner, repo)
-	if err := b.checkSSRF(apiURL); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	applyAuth(req, "gitea", auth)
-	resp, err := client.Do(req)
+	resp, err := b.open(ctx, client, "gitea", apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode == 404 && !hasAuth(auth) {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("gitea api returned %d: %s", resp.StatusCode, string(body))
-	}
 	var result []struct {
 		Name string `json:"name"`
 	}

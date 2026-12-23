@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,12 +20,43 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("file not found")
-	ErrTooLarge     = errors.New("file too large")
-	ErrUpstream419  = errors.New("upstream raw service or proxy returned HTTP 419")
-	ErrAuthRequired = errors.New("authentication required")
-	ErrRateLimited  = errors.New("rate limit exceeded for this host")
+	ErrNotFound            = errors.New("file not found")
+	ErrTooLarge            = errors.New("file too large")
+	ErrUpstream419         = errors.New("upstream raw service or proxy returned HTTP 419")
+	ErrAuthRequired        = errors.New("authentication required")
+	ErrRateLimited         = errors.New("rate limit exceeded for this host")
+	ErrHostNotAllowed      = errors.New("target host not allowed (SSRF protection)")
+	ErrUnsupportedEncoding = errors.New("unsupported upstream content encoding")
 )
+
+// StatusError carries the real HTTP status returned by an upstream provider so
+// the HTTP layer can answer with an accurate status/reason instead of a
+// blanket 502. It never includes response bodies or credentials.
+type StatusError struct {
+	Provider string
+	Status   int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s returned HTTP %d", e.Provider, e.Status)
+}
+
+// transportError wraps a request-level failure (DNS, TLS, proxy, timeout,
+// cancellation) without echoing the request URL or any credential headers.
+type transportError struct {
+	Provider string
+	Err      error
+}
+
+func (e *transportError) Error() string {
+	var uerr *url.Error
+	if errors.As(e.Err, &uerr) && uerr.Err != nil {
+		return fmt.Sprintf("request to %s upstream failed: %v", e.Provider, uerr.Err)
+	}
+	return fmt.Sprintf("request to %s upstream failed: %v", e.Provider, e.Err)
+}
+
+func (e *transportError) Unwrap() error { return e.Err }
 
 // probeTimeout 限制单次 provider 探测的耗时，避免死 host 拖慢注册。
 const probeTimeout = 5 * time.Second
@@ -78,7 +110,7 @@ func (b providerBase) githubAPI(gitHost, path string) string {
 // checkSSRF 校验目标 URL 的 host 是否允许访问。
 func (b providerBase) checkSSRF(rawURL string) error {
 	if !allowedURL(rawURL, b.allow, b.deny) {
-		return fmt.Errorf("target host not allowed (SSRF protection): %s", rawURL)
+		return fmt.Errorf("%w: %s", ErrHostNotAllowed, rawURL)
 	}
 	return nil
 }
@@ -103,19 +135,29 @@ func (b providerBase) readBody(resp *http.Response) ([]byte, error) {
 // 这一份映射：两条路径对同一个 404 给出不同语义，前端的凭据弹窗就会时灵时不灵。
 func mapStatus(resp *http.Response, providerName string, auth *Auth) error {
 	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return ErrAuthRequired
-	case http.StatusNotFound:
-		if !hasAuth(auth) {
-			return ErrAuthRequired
-		}
-		return ErrNotFound
 	case http.StatusOK:
 		return nil
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s rejected the request with HTTP 401", ErrAuthRequired, providerName)
+	case http.StatusForbidden:
+		// GitHub/Gitea APIs report rate limiting as 403 with rate-limit headers.
+		if strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" || resp.Header.Get("Retry-After") != "" {
+			return fmt.Errorf("%w: %s returned HTTP 403 (rate limit)", ErrRateLimited, providerName)
+		}
+		return fmt.Errorf("%w: %s rejected the request with HTTP 403", ErrAuthRequired, providerName)
+	case http.StatusNotFound:
+		if !hasAuth(auth) {
+			return fmt.Errorf("%w: %s returned HTTP 404 to an anonymous request", ErrAuthRequired, providerName)
+		}
+		return fmt.Errorf("%w: %s returned HTTP 404", ErrNotFound, providerName)
 	case 419:
 		return ErrUpstream419
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %s returned HTTP 429", ErrRateLimited, providerName)
+	case http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w: %s returned HTTP 413", ErrTooLarge, providerName)
 	}
-	return fmt.Errorf("%s returned %d", providerName, resp.StatusCode)
+	return &StatusError{Provider: providerName, Status: resp.StatusCode}
 }
 
 // applyAuth 是三种 provider 凭据头差异的唯一实现点：GitHub/Gitea 用
@@ -157,7 +199,11 @@ func (b providerBase) do(ctx context.Context, client *http.Client, providerName,
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 	applyAuth(req, providerName, auth)
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &transportError{Provider: providerName, Err: err}
+	}
+	return resp, nil
 }
 
 // open 发请求并完成状态码判定，把**尚未读取**的响应体交给调用方：缓冲版在它上面调
@@ -166,6 +212,10 @@ func (b providerBase) open(ctx context.Context, client *http.Client, providerNam
 	resp, err := b.do(ctx, client, providerName, rawURL, auth)
 	if err != nil {
 		return nil, err
+	}
+	if isLoginRedirect(resp, rawURL) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s redirected to a login page", ErrAuthRequired, providerName)
 	}
 	if err := mapStatus(resp, providerName, auth); err != nil {
 		resp.Body.Close()
@@ -372,26 +422,62 @@ func (m *Manager) FetchStream(ctx context.Context, providerType, gitURL, ref, fi
 		return nil, err
 	}
 
+	// 我们手工带的 Accept-Encoding: identity 不在 Go 的透明解压保护范围内：
+	// 上游/代理若无视它仍回压缩字节，原样泵给浏览器就是一份静默损坏的文件。
+	// identity 是无压缩的同义词（部分代理会显式回显），gzip 在这里解压后再转发；
+	// 其他编码（br 等）明确报错而不是让用户看到含糊的 502。
+	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	if enc == "identity" {
+		enc = ""
+	}
+
 	// 缓冲版是读满 maxSize 才报错；流式版把响应头先发出去之后就再也改不了状态码，
-	// 所以上游既然报了长度，就在写头之前拦下来，让 server 还能正常回 413。
-	if base.maxSize > 0 && resp.ContentLength > base.maxSize {
+	// 所以上游既然报了未压缩长度，就在写头之前拦下来，让 server 还能正常回 413。
+	contentLength := resp.ContentLength
+	if enc == "" && base.maxSize > 0 && contentLength > base.maxSize {
 		resp.Body.Close()
 		return nil, ErrTooLarge
 	}
-	// 我们手工带的 Accept-Encoding: identity 不在 Go 的透明解压保护范围内：
-	// 上游若无视它仍回压缩字节，原样泵给浏览器就是一份静默损坏的文件。宁可报错。
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" {
-		resp.Body.Close()
-		return nil, fmt.Errorf("%s streamed with Content-Encoding=%s, refusing to relay compressed bytes", providerType, enc)
-	}
 
 	var body io.ReadCloser = resp.Body
+	if enc != "" {
+		if enc != "gzip" && enc != "x-gzip" {
+			resp.Body.Close()
+			return nil, fmt.Errorf("%w: %s streamed with Content-Encoding=%s", ErrUnsupportedEncoding, providerType, enc)
+		}
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			resp.Body.Close()
+			return nil, fmt.Errorf("%w: %s sent an invalid gzip stream: %v", ErrUnsupportedEncoding, providerType, err)
+		}
+		body = &gzipReadCloser{gz: gz, underlying: resp.Body}
+		// ContentLength 是压缩后的字节数，解压后的长度浏览器无从得知。
+		contentLength = -1
+	}
 	// 缓冲版由 readBody 一次性卡住 maxSize；流式版把字节直接泵给客户端，没有这道闸门的
 	// 话，一个谎报或干脆不给 Content-Length 的上游就能借本服务无限外发。
+	// 限制放在解压之后，gzip 炸弹同样被卡在 maxSize。
 	if base.maxSize > 0 {
-		body = &maxSizeReader{ReadCloser: resp.Body, limit: base.maxSize}
+		body = &maxSizeReader{ReadCloser: body, limit: base.maxSize}
 	}
-	return &Stream{Body: body, ContentLength: resp.ContentLength}, nil
+	return &Stream{Body: body, ContentLength: contentLength}, nil
+}
+
+// gzipReadCloser 同时关闭 gzip 读取器与底层响应体。
+type gzipReadCloser struct {
+	gz         *gzip.Reader
+	underlying io.Closer
+}
+
+func (g *gzipReadCloser) Read(p []byte) (int, error) { return g.gz.Read(p) }
+
+func (g *gzipReadCloser) Close() error {
+	gzErr := g.gz.Close()
+	bodyErr := g.underlying.Close()
+	if gzErr != nil {
+		return gzErr
+	}
+	return bodyErr
 }
 
 // maxSizeReader 在流式路径上复刻 maxSize 闸门：累计放行超过上限后，后续读一律
@@ -595,10 +681,20 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 
 	key := fmt.Sprintf("%s/%s/%s:%s", host, owner, repo, ref)
 	for _, form := range p.refOrder(key) {
-		rawURL := fmt.Sprintf("%s://%s/%s/%s/raw/%s/%s/%s", scheme, host, owner, repo, form, ref, filepath)
+		rawURL := fmt.Sprintf("%s://%s/%s/%s/raw/%s/%s/%s", scheme, host, owner, repo, form, ref, escapePath(filepath))
 		resp, err := p.providerBase.do(ctx, p.client, "gitea", rawURL, auth)
 		if err != nil {
 			return nil, err
+		}
+		if isLoginRedirect(resp, rawURL) {
+			resp.Body.Close()
+			// 私有仓库无凭据被重定向到登录页：提示凭据，而不是把登录 HTML 当文件内容。
+			if !hasAuth(auth) {
+				return nil, fmt.Errorf("%w: gitea raw endpoint redirected to login", ErrAuthRequired)
+			}
+			// 带凭据仍跳登录页：部分 Gitea/代理部署的 web raw 路由不认
+			// Authorization token 头，改走接受 token/Basic 的 API raw 端点。
+			return p.openAPIRaw(ctx, scheme, host, owner, repo, ref, filepath, auth)
 		}
 		switch resp.StatusCode {
 		case http.StatusOK:
@@ -607,9 +703,15 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 			}
 			return resp, nil
 		case http.StatusUnauthorized, http.StatusForbidden:
-			// 上游说凭据不行，换 ref 形式没有意义。
+			statusErr := mapStatus(resp, "gitea", auth)
 			resp.Body.Close()
-			return nil, ErrAuthRequired
+			if hasAuth(auth) && !errors.Is(statusErr, ErrRateLimited) {
+				// 某些 Gitea 版本的 web raw 路由不接受 token 头；API raw 端点
+				// 对同一凭据可能有效，交给它给出最终结论。403 限流不是凭据
+				// 不被接受，直接保留 ErrRateLimited 分类，不再多打一次 API。
+				return p.openAPIRaw(ctx, scheme, host, owner, repo, ref, filepath, auth)
+			}
+			return nil, statusErr
 		case http.StatusNotFound:
 			// 可能只是 ref 形式不对：关掉响应，试下一种。
 			resp.Body.Close()
@@ -620,11 +722,70 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 	}
 
 	// 三种形式都 404：沿用全局语义 —— 无凭据视为需要鉴权（私有仓库不泄露存在性），
-	// 携带凭据才是真的 not-found（ref/文件不存在或凭据无权限）。
+	// 携带凭据时先试 API raw（老版本 Gitea 的 /raw/{form}/ 与 API 语义可能不同），
+	// 仍失败才是真的 not-found（ref/文件不存在或凭据无权限）。
 	if !hasAuth(auth) {
 		return nil, ErrAuthRequired
 	}
-	return nil, ErrNotFound
+	return p.openAPIRaw(ctx, scheme, host, owner, repo, ref, filepath, auth)
+}
+
+// openAPIRaw 走 Gitea 官方 REST raw 端点：/api/v1/repos/{owner}/{repo}/raw/{path}?ref=
+// 该端点对 Authorization: token / HTTP Basic 有稳定的鉴权契约；web raw 路由
+// 在部分版本或反代后只认会话，带 token 会被 401/404 或重定向到登录页。
+func (p *GiteaProvider) openAPIRaw(ctx context.Context, scheme, host, owner, repo, ref, filepath string, auth *Auth) (*http.Response, error) {
+	apiURL := fmt.Sprintf("%s://%s/api/v1/repos/%s/%s/raw/%s?ref=%s",
+		scheme, host, owner, repo, escapePath(filepath), url.QueryEscape(ref))
+	resp, err := p.providerBase.do(ctx, p.client, "gitea", apiURL, auth)
+	if err != nil {
+		return nil, err
+	}
+	if isLoginRedirect(resp, apiURL) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: gitea API redirected to login", ErrAuthRequired)
+	}
+	if err := mapStatus(resp, "gitea", auth); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+	return resp, nil
+}
+
+// isLoginRedirect 识别上游把未授权/不认凭据头的请求 302 到登录页的情况：
+// http.Client 会自动跟随重定向并拿到 200 的登录 HTML，如果不拦下来就会被
+// 当作文件内容缓存并展示给用户。
+func isLoginRedirect(resp *http.Response, requested string) bool {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return false
+	}
+	u, err := url.Parse(requested)
+	if err != nil || resp.Request.URL.Path == u.Path {
+		return false
+	}
+	// 登录页一定是 HTML；仓库重命名/路径标准化后的文件重定向保持原 Content-Type
+	// （如 pkg/login/auth.go 是 text/plain），不能仅凭路径含 login 子串误判。
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.Contains(ct, "text/html") {
+		return false
+	}
+	p := strings.TrimSuffix(strings.ToLower(resp.Request.URL.Path), "/")
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	last := segs[len(segs)-1]
+	switch last {
+	case "login", "sign_in", "signin":
+		// 常见登录路径：/login、/user/login、/auth/login、/users/sign_in、
+		// /sign_in、/signin 等，最多两层路径，避免命中文件路径末段。
+		return len(segs) <= 2
+	}
+	return false
+}
+
+// escapePath 按路径段转义 filepath，空格/#/? 等字符不会改变上游路由或查询串。
+func escapePath(filepath string) string {
+	parts := strings.Split(filepath, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
 }
 
 func parseGiteaURL(gitURL string) (scheme, host, owner, repo string, err error) {
