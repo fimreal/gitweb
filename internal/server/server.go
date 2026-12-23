@@ -48,6 +48,8 @@ type Server struct {
 	registry       *registry.Registry
 	provider       *provider.Manager
 	cache          *cache.Cache
+	textCache      *cache.TextStore
+	textPageSlots  chan struct{}
 	renderer       *render.Renderer
 	baseURL        string
 	password       string
@@ -77,6 +79,8 @@ func New(reg *registry.Registry, prov *provider.Manager, c *cache.Cache, rend *r
 		registry:       reg,
 		provider:       prov,
 		cache:          c,
+		textCache:      c.NewTextStore(),
+		textPageSlots:  make(chan struct{}, 8),
 		renderer:       rend,
 		baseURL:        baseURL,
 		password:       password,
@@ -437,6 +441,7 @@ func (s *Server) handleDeleteSite(c *gin.Context) {
 		return
 	}
 	s.cache.Invalidate(pathID + ":")
+	s.textCache.Invalidate(pathID + ":")
 	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
 
@@ -447,6 +452,7 @@ func (s *Server) handleRefreshSite(c *gin.Context) {
 		return
 	}
 	s.cache.Invalidate(pathID + ":")
+	s.textCache.Invalidate(pathID + ":")
 	c.JSON(http.StatusOK, gin.H{"status": "refreshed"})
 }
 
@@ -671,6 +677,20 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	// （value 始终只是文件字节或渲染片段）。
 	// raw 模式缓存的是原始字节，和非 raw 的渲染片段不同，需单独缓存。
 	cacheKey := fmt.Sprintf("%s:%s:%s:%s", pathID, ref, filepath, provider.AuthFingerprint(auth))
+	kind := s.renderer.Kind(filepath)
+	if !raw && !embed {
+		preview := c.Query("preview")
+		source := preview == "source"
+		paging := c.Request.URL.Query().Has("page") || c.Request.URL.Query().Has("per_page")
+		if (kind == render.KindText && (paging || preview == "auto" || source)) ||
+			((kind == render.KindMarkdown || kind == render.KindHTML) && ((paging && preview != "auto") || source)) {
+			// Use unambiguous fields for the disk cache and its singleflight key.
+			key := fmt.Sprintf("%s:%q:%q:%q:%s", pathID, site.GitURL, ref, filepath, provider.AuthFingerprint(auth))
+			s.handleTextPage(c, site, ref, filepath, auth, key, preview)
+			return
+		}
+		raw = source
+	}
 	if raw {
 		cacheKey += ":raw"
 	}
@@ -682,10 +702,6 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 		}
 		return
 	}
-
-	// Kind 只判定一次：后面的流式分派、raw 分支和最终渲染分支都要用它，
-	// 三处分别重算会让「哪条路径处理这个文件」出现口径分歧。
-	kind := s.renderer.Kind(filepath)
 
 	// 透传类文件边收边转，浏览器于是能按真实字节数画进度。md/txt 需要整体渲染、embed
 	// 需要套模板，拿不到流式收益，仍走下面的缓冲路径（前端只剩时间兜底）。
@@ -786,7 +802,7 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 
 // cacheContentMaxBytes 是流式响应回填缓存的单文件上限。大文件本来就很少在同一次会话里
 // 打开第二次，却会把缓存挤满，超限的文件只透传、不缓存。
-const cacheContentMaxBytes = 2 << 20
+const cacheContentMaxBytes = cache.MaxItemBytes
 
 // streamable 判定该响应能否边收边转发。判据是「字节最终原样交给浏览器」：
 // 需要服务端整体渲染（md/txt）或需要套模板（embed）的都做不到。
@@ -886,6 +902,11 @@ func (s *Server) serveContent(c *gin.Context, filepath string, content []byte) {
 }
 
 func (s *Server) serveFetchError(c *gin.Context, err error) {
+	if status, message := textPageError(err); status == http.StatusGatewayTimeout || errors.Is(err, provider.ErrUpstream419) {
+		c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(status))
+		c.HTML(status, "error.html", gin.H{"Code": status, "Message": message})
+		return
+	}
 	if errors.Is(err, provider.ErrNotFound) {
 		c.HTML(http.StatusNotFound, "error.html", gin.H{
 			"Code":    404,

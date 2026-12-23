@@ -114,7 +114,7 @@ func setDefaults(cfg *Config) {
 		cfg.Cache.MaxEntries = 2048
 	}
 	if cfg.Cache.MaxFileSize == 0 {
-		cfg.Cache.MaxFileSize = 5 * 1024 * 1024
+		cfg.Cache.MaxFileSize = 50 * 1024 * 1024
 	}
 	if cfg.Fetch.Timeout == 0 {
 		cfg.Fetch.Timeout = 30 * time.Second

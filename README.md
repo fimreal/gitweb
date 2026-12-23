@@ -120,7 +120,7 @@ state_file: /var/lib/gitweb/gitweb.state.json  # your own absolute path
 cache:
   ttl: 60s
   max_entries: 2048
-  max_file_size: 5242880  # 5MB
+  max_file_size: 52428800  # 50MB
 
 fetch:
   timeout: 10s
@@ -158,6 +158,12 @@ sites:
 > This is a **public service**: there is no registration auth. Anyone can register a
 > repository. Rely on SSRF protection, file-size limits, and cache/timeout caps to
 > bound abuse.
+
+### Large text previews
+
+`GET /<pathid>/<file>?page=2&per_page=1000` returns source text with `page`, `per_page`, `total_lines`, `total_pages`, `start_line`, and `end_line`. Page and range line numbers are one-based, and `per_page` is clamped to 1–5000. `raw=1` and `embed=1` take precedence.
+
+The first preview downloads the complete source from upstream once. Subsequent requests read only the requested page. Rendered Markdown and sandboxed HTML still use the full document. The disk cache keeps up to eight files in the system temp directory with `0600` permissions and allows four concurrent fills. Each file is subject to `cache.max_file_size` (50 MiB by default) and a 128 MiB hard limit. Expired entries are swept using `cache.ttl` at least once per minute while the process runs. The separate in-memory content cache holds at most 32 MiB. Oversized pages are marked as shortened; `raw=1` remains available for full downloads. Explicitly configured file-size limits are not changed by the new default.
 
 ### Site state file
 

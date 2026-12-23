@@ -10,7 +10,7 @@ listen: ":8080"
 cache:
   ttl: 60s
   max_entries: 2048
-  max_file_size: 5242880  # 5MB in bytes
+  max_file_size: 52428800  # 50MB in bytes
 
 fetch:
   timeout: 30s
