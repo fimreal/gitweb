@@ -213,6 +213,10 @@ func (b providerBase) open(ctx context.Context, client *http.Client, providerNam
 	if err != nil {
 		return nil, err
 	}
+	if isLoginRedirect(resp, rawURL) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s redirected to a login page", ErrAuthRequired, providerName)
+	}
 	if err := mapStatus(resp, providerName, auth); err != nil {
 		resp.Body.Close()
 		return nil, err
@@ -699,13 +703,15 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 			}
 			return resp, nil
 		case http.StatusUnauthorized, http.StatusForbidden:
+			statusErr := mapStatus(resp, "gitea", auth)
 			resp.Body.Close()
-			if hasAuth(auth) {
+			if hasAuth(auth) && !errors.Is(statusErr, ErrRateLimited) {
 				// 某些 Gitea 版本的 web raw 路由不接受 token 头；API raw 端点
-				// 对同一凭据可能有效，交给它给出最终结论。
+				// 对同一凭据可能有效，交给它给出最终结论。403 限流不是凭据
+				// 不被接受，直接保留 ErrRateLimited 分类，不再多打一次 API。
 				return p.openAPIRaw(ctx, scheme, host, owner, repo, ref, filepath, auth)
 			}
-			return nil, mapStatus(resp, "gitea", auth)
+			return nil, statusErr
 		case http.StatusNotFound:
 			// 可能只是 ref 形式不对：关掉响应，试下一种。
 			resp.Body.Close()
@@ -756,8 +762,21 @@ func isLoginRedirect(resp *http.Response, requested string) bool {
 	if err != nil || resp.Request.URL.Path == u.Path {
 		return false
 	}
-	p := strings.ToLower(resp.Request.URL.Path)
-	return strings.Contains(p, "login") || strings.Contains(p, "sign_in") || strings.Contains(p, "signin")
+	// 登录页一定是 HTML；仓库重命名/路径标准化后的文件重定向保持原 Content-Type
+	// （如 pkg/login/auth.go 是 text/plain），不能仅凭路径含 login 子串误判。
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.Contains(ct, "text/html") {
+		return false
+	}
+	p := strings.TrimSuffix(strings.ToLower(resp.Request.URL.Path), "/")
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	last := segs[len(segs)-1]
+	switch last {
+	case "login", "sign_in", "signin":
+		// 常见登录路径：/login、/user/login、/auth/login、/users/sign_in、
+		// /sign_in、/signin 等，最多两层路径，避免命中文件路径末段。
+		return len(segs) <= 2
+	}
+	return false
 }
 
 // escapePath 按路径段转义 filepath，空格/#/? 等字符不会改变上游路由或查询串。

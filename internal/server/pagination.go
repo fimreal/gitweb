@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -40,11 +41,15 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 		return stream.Body, nil
 	})
 	if err != nil {
-		status, message := textPageError(err)
-		if code := classifyFetchError(err).UpstreamCode; code != 0 {
-			c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(code))
+		info := textPageErrorInfo(err)
+		log.Printf("[fetch-error] status=%d upstream=%d err=%v", info.Status, info.UpstreamCode, err)
+		if info.UpstreamCode != 0 {
+			c.Header("X-Gitweb-Upstream-Error", strconv.Itoa(info.UpstreamCode))
 		}
-		c.JSON(status, gin.H{"error": message})
+		if errors.Is(err, provider.ErrRateLimited) || errors.Is(err, cache.ErrTextBusy) {
+			c.Header("Retry-After", "1")
+		}
+		c.JSON(info.Status, gin.H{"error": info.Message})
 		return
 	}
 	defer f.Close()
@@ -107,13 +112,12 @@ func paginationValue(value string, fallback, maxValue int) (int, error) {
 	return int(max(1, min(int64(maxValue), n))), nil
 }
 
-func textPageError(err error) (int, string) {
+func textPageErrorInfo(err error) fetchErrorInfo {
 	switch {
 	case errors.Is(err, cache.ErrTextTooLarge):
-		return http.StatusRequestEntityTooLarge, "file exceeds the text preview disk limit (128 MiB)"
+		return fetchErrorInfo{Status: http.StatusRequestEntityTooLarge, Message: "file exceeds the text preview disk limit (128 MiB)"}
 	case errors.Is(err, cache.ErrTextBusy):
-		return http.StatusServiceUnavailable, "text preview cache is busy, please retry"
+		return fetchErrorInfo{Status: http.StatusServiceUnavailable, Message: "text preview cache is busy, please retry"}
 	}
-	info := classifyFetchError(err)
-	return info.Status, info.Message
+	return classifyFetchError(err)
 }

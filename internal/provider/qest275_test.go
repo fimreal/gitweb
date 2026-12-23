@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -94,44 +95,58 @@ func TestGiteaAuthWebRawFallbackToAPIRaw(t *testing.T) {
 	const content = "package main\n\nfunc main() {}\n"
 
 	for _, tc := range []struct {
-		name   string
-		auth   *Auth
-		mode   string
-		expect func(r *http.Request) bool
+		name     string
+		auth     *Auth
+		mode     string
+		filepath string
+		expect   func(r *http.Request) bool
 	}{
 		{
-			name: "token with web login redirect",
-			auth: &Auth{Type: "token", Token: "gitea-tok"},
-			mode: "redirect",
+			name:     "token with web login redirect",
+			auth:     &Auth{Type: "token", Token: "gitea-tok"},
+			mode:     "redirect",
+			filepath: "main.go",
 			expect: func(r *http.Request) bool {
 				return r.Header.Get("Authorization") == "token gitea-tok"
 			},
 		},
 		{
-			name: "basic auth with web 401",
-			auth: &Auth{Type: "basic", Username: "alice", Password: "s3cret"},
-			mode: "unauthorized",
+			name:     "basic auth with web 401",
+			auth:     &Auth{Type: "basic", Username: "alice", Password: "s3cret"},
+			mode:     "unauthorized",
+			filepath: "main.go",
 			expect: func(r *http.Request) bool {
 				u, p, ok := r.BasicAuth()
 				return ok && u == "alice" && p == "s3cret"
 			},
 		},
 		{
-			name: "token with web 403",
-			auth: &Auth{Type: "token", Token: "scope-tok"},
-			mode: "forbidden",
+			name:     "token with web 403",
+			auth:     &Auth{Type: "token", Token: "scope-tok"},
+			mode:     "forbidden",
+			filepath: "main.go",
 			expect: func(r *http.Request) bool {
 				return r.Header.Get("Authorization") == "token scope-tok"
+			},
+		},
+		{
+			name:     "token with web 404 falls back to API raw (nested path)",
+			auth:     &Auth{Type: "token", Token: "gitea-tok"},
+			mode:     "notfound",
+			filepath: "cmd/main.go",
+			expect: func(r *http.Request) bool {
+				return r.Header.Get("Authorization") == "token gitea-tok"
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var webHits, apiHits int
+			wantAPIPath := "/api/v1/repos/o/repo/raw/" + tc.filepath
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasPrefix(r.URL.Path, "/api/v1/repos/o/repo/raw/"):
 					apiHits++
-					if r.URL.Path != "/api/v1/repos/o/repo/raw/main.go" || r.URL.Query().Get("ref") != "main" || !tc.expect(r) {
+					if r.URL.Path != wantAPIPath || r.URL.Query().Get("ref") != "main" || !tc.expect(r) {
 						http.NotFound(w, r)
 						return
 					}
@@ -143,6 +158,8 @@ func TestGiteaAuthWebRawFallbackToAPIRaw(t *testing.T) {
 						http.Redirect(w, r, "/user/login?redirect_to=%2Fo%2Frepo", http.StatusFound)
 					case "unauthorized":
 						w.WriteHeader(http.StatusUnauthorized)
+					case "notfound":
+						http.NotFound(w, r)
 					default:
 						w.WriteHeader(http.StatusForbidden)
 					}
@@ -158,7 +175,7 @@ func TestGiteaAuthWebRawFallbackToAPIRaw(t *testing.T) {
 			m := newTestManager(t, 1<<20)
 			gitURL := srv.URL + "/o/repo"
 
-			buf, err := m.Fetch(context.Background(), "gitea", gitURL, "main", "main.go", tc.auth)
+			buf, err := m.Fetch(context.Background(), "gitea", gitURL, "main", tc.filepath, tc.auth)
 			if err != nil {
 				t.Fatalf("Fetch: %v", err)
 			}
@@ -166,7 +183,7 @@ func TestGiteaAuthWebRawFallbackToAPIRaw(t *testing.T) {
 				t.Errorf("Fetch body = %q, want source (must not be login HTML)", buf)
 			}
 
-			st, err := m.FetchStream(context.Background(), "gitea", gitURL, "main", "main.go", tc.auth)
+			st, err := m.FetchStream(context.Background(), "gitea", gitURL, "main", tc.filepath, tc.auth)
 			if err != nil {
 				t.Fatalf("FetchStream: %v", err)
 			}
@@ -266,5 +283,103 @@ func TestSSRFBlockedIsClassifiable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "SSRF") {
 		t.Errorf("err = %v, want actionable SSRF message", err)
+	}
+}
+
+// TestIsLoginRedirectPathShape 登录页识别必须结合 HTML Content-Type 与常见
+// 登录路径形态，不能因为文件路径里含 login/signin 子串就误判为登录重定向。
+func TestIsLoginRedirectPathShape(t *testing.T) {
+	cases := []struct {
+		name        string
+		requested   string
+		finalPath   string
+		contentType string
+		want        bool
+	}{
+		{"gitea user login html", "/o/repo/raw/branch/main/a.go", "/user/login", "text/html; charset=utf-8", true},
+		{"root login html", "/o/repo/raw/branch/main/a.go", "/login", "text/html", true},
+		{"gitlab sign_in html", "/g/r/raw/main/a.go", "/users/sign_in", "text/html; charset=utf-8", true},
+		{"same path is not redirect", "/o/repo/raw/branch/main/login", "/o/repo/raw/branch/main/login", "text/html", false},
+		{"file path containing login segment", "/old/repo/raw/branch/main/pkg/login/auth.go", "/new/repo/raw/branch/main/pkg/login/auth.go", "text/plain; charset=utf-8", false},
+		{"login leaf inside deep file path", "/old/repo/raw/branch/main/pkg/login", "/new/repo/raw/branch/main/pkg/login", "text/html", false},
+		{"login path but not html", "/o/repo/raw/branch/main/a.go", "/user/login", "application/json", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, _ := url.Parse("http://gitea.local" + tc.finalPath)
+			resp := &http.Response{
+				Header:  http.Header{"Content-Type": []string{tc.contentType}},
+				Request: &http.Request{URL: u},
+			}
+			if got := isLoginRedirect(resp, "http://gitea.local"+tc.requested); got != tc.want {
+				t.Errorf("isLoginRedirect = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGiteaRateLimited403DoesNotFallBackToAPI web raw 返回 403 限流时不能再打
+// API raw，也不能丢掉 ErrRateLimited 分类。
+func TestGiteaRateLimited403DoesNotFallBackToAPI(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 1<<20)
+	auth := &Auth{Type: "token", Token: "secret"}
+	_, err := m.Fetch(context.Background(), "gitea", srv.URL+"/o/repo", "main", "main.go", auth)
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want ErrRateLimited", err)
+	}
+	if hits != 1 {
+		t.Errorf("upstream hits = %d, want 1 (no API fallback on 403 rate limit)", hits)
+	}
+}
+
+// TestTreeLoginRedirectIsAuthRequired API 被重定向到 HTML 登录页时必须识别为
+// ErrAuthRequired（401），而不是把登录 HTML 当 JSON 解析后变成 502。
+func TestTreeLoginRedirectIsAuthRequired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/user/login" {
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<html>login</html>"))
+			return
+		}
+		http.Redirect(w, r, "/user/login?redirect_to=%2Fapi", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 1<<20)
+	_, err := m.FetchTree(context.Background(), "gitea", srv.URL+"/o/repo", "main", nil)
+	if !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("FetchTree err = %v, want ErrAuthRequired", err)
+	}
+	_, err = m.ListBranches(context.Background(), "gitea", srv.URL+"/o/repo", nil)
+	if !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("ListBranches err = %v, want ErrAuthRequired", err)
+	}
+}
+
+// TestTreeTransportErrorRedactsURL tree/branches 统一走 b.open 后，传输失败
+// 包成 transportError，错误文本不暴露完整上游 URL。
+func TestTreeTransportErrorRedactsURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	base := srv.URL
+	srv.Close() // 连接拒绝
+
+	m := newTestManager(t, 1<<20)
+	_, err := m.FetchTree(context.Background(), "gitea", base+"/o/repo", "main", nil)
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if strings.Contains(err.Error(), "http://") {
+		t.Errorf("transport error leaked full upstream URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "request to gitea upstream failed") {
+		t.Errorf("err = %v, want wrapped transportError message", err)
 	}
 }

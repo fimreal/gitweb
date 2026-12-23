@@ -261,3 +261,37 @@ func TestFetchStreamRefusesMalformedGzip(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnsupportedEncoding naming gzip", err)
 	}
 }
+
+// TestFetchStreamGzipDecompressedSizeLimit 压缩后体积小于 maxSize、解压后超过
+// maxSize 时仍必须返回 ErrTooLarge，防止 gzip 炸弹绕过大小限制。
+func TestFetchStreamGzipDecompressedSizeLimit(t *testing.T) {
+	plain := bytes.Repeat([]byte("a"), 400)
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if compressed.Len() > 80 {
+		t.Fatalf("precondition: compressed size = %d, want <= 80", compressed.Len())
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+		w.Write(compressed.Bytes())
+	}))
+	defer srv.Close()
+
+	m := newTestManager(t, 80)
+	st, err := m.FetchStream(context.Background(), "gitea", srv.URL+"/o/repo", "main", "big.txt", nil)
+	if err != nil {
+		t.Fatalf("FetchStream: %v", err)
+	}
+	defer st.Body.Close()
+	if _, err := io.ReadAll(st.Body); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("ReadAll err = %v, want ErrTooLarge (decompressed 400 bytes > maxSize 80)", err)
+	}
+}

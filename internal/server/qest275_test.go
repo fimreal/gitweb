@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fimreal/gitweb/internal/cache"
 	"github.com/fimreal/gitweb/internal/provider"
 	"github.com/fimreal/gitweb/internal/registry"
+	"github.com/fimreal/gitweb/internal/render"
+	"github.com/fimreal/gitweb/web"
 )
 
 func doRequest(t *testing.T, r http.Handler, method, target, auth string) *httptest.ResponseRecorder {
@@ -104,7 +107,7 @@ func TestGiteaAuthTextPreviewAndTree(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			if strings.HasSuffix(r.URL.Path, "/raw/main.go") {
+			if strings.HasSuffix(r.URL.Path, "/raw/main.go") || strings.HasSuffix(r.URL.Path, "/raw/cmd/main.go") {
 				if r.URL.Query().Get("ref") != "main" {
 					http.NotFound(w, r)
 					return
@@ -151,6 +154,12 @@ func TestGiteaAuthTextPreviewAndTree(t *testing.T) {
 			t.Fatal("login HTML leaked as file content")
 		}
 	})
+	t.Run("runtime auth nested path preview", func(t *testing.T) {
+		w := doRequest(t, r, http.MethodGet, "/runtime/cmd/main.go?preview=auto&per_page=50", "Bearer "+token)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "package main") {
+			t.Fatalf("status=%d body=%s, want 200 with nested .go source", w.Code, w.Body.String())
+		}
+	})
 	t.Run("preset auth preview", func(t *testing.T) {
 		w := doRequest(t, r, http.MethodGet, "/preset/main.go?preview=auto&per_page=50", "")
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "package main") {
@@ -184,22 +193,25 @@ func TestGiteaAuthTextPreviewAndTree(t *testing.T) {
 // 429、SSRF、编码错误都要返回准确状态码与可操作的错误文本。
 func TestFetchErrorClassification(t *testing.T) {
 	cases := []struct {
-		name       string
-		status     int
-		encoding   string
-		body       []byte
-		header     map[string]string
-		wantStatus int
-		wantInBody string
-		wantHeader string
+		name           string
+		status         int
+		encoding       string
+		body           []byte
+		header         map[string]string
+		wantStatus     int
+		wantInBody     string
+		wantHeader     string
+		wantRetryAfter bool
 	}{
-		{"upstream 500", 500, "", nil, nil, 502, "HTTP 500", "500"},
-		{"upstream 503 on tree", 503, "", nil, nil, 502, "HTTP 503", "503"},
-		{"upstream 504", 504, "", nil, nil, 504, "HTTP 504", "504"},
-		{"upstream 429", 429, "", nil, nil, 429, "429", "429"},
-		{"upstream 403 rate limit", 403, "", nil, map[string]string{"X-RateLimit-Remaining": "0"}, 429, "403", "403"},
-		{"unsupported br encoding", 200, "br", []byte("x"), nil, 502, "Content-Encoding=br", ""},
-		{"malformed gzip", 200, "gzip", []byte("not-gzip"), nil, 502, "gzip", ""},
+		{"upstream 500", 500, "", nil, nil, 502, "HTTP 500", "500", false},
+		{"upstream 502", 502, "", nil, nil, 502, "HTTP 502", "502", false},
+		{"upstream 503", 503, "", nil, nil, 502, "HTTP 503", "503", false},
+		{"upstream 504", 504, "", nil, nil, 504, "HTTP 504", "504", false},
+		{"upstream 419", 419, "", nil, nil, 502, "419", "419", false},
+		{"upstream 429", 429, "", nil, nil, 429, "429", "429", true},
+		{"upstream 403 rate limit", 403, "", nil, map[string]string{"X-RateLimit-Remaining": "0"}, 429, "403", "403", true},
+		{"unsupported br encoding", 200, "br", []byte("x"), nil, 502, "Content-Encoding=br", "", false},
+		{"malformed gzip", 200, "gzip", []byte("not-gzip"), nil, 502, "gzip", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,6 +248,9 @@ func TestFetchErrorClassification(t *testing.T) {
 				if got := w.Header().Get("X-Gitweb-Upstream-Error"); got != tc.wantHeader {
 					t.Errorf("X-Gitweb-Upstream-Error = %q, want %q", got, tc.wantHeader)
 				}
+			}
+			if tc.wantRetryAfter && w.Header().Get("Retry-After") != "1" {
+				t.Errorf("Retry-After = %q, want 1", w.Header().Get("Retry-After"))
 			}
 		})
 	}
@@ -316,5 +331,141 @@ func TestTreeUpstream404WithAuthIs404Not502(t *testing.T) {
 	}
 	if got := w.Header().Get("X-Gitweb-Upstream-Error"); got != "500" {
 		t.Errorf("X-Gitweb-Upstream-Error = %q, want 500", got)
+	}
+
+	seenStatus.Store(503)
+	w = doRequest(t, r, http.MethodGet, "/api/sites/site/tree?ref=third", "Bearer token")
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "HTTP 503") {
+		t.Fatalf("tree 503: status=%d body=%s, want 502 mentioning HTTP 503", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Gitweb-Upstream-Error"); got != "503" {
+		t.Errorf("tree 503 X-Gitweb-Upstream-Error = %q, want 503", got)
+	}
+}
+
+// TestServeFetchErrorPaths serveFetchError（非分页缓冲路径）同样要正确分类：
+// 429 带 Retry-After、419 保留真实状态头、上游 5xx 带真实状态。
+func TestServeFetchErrorPaths(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		target     string
+		wantStatus int
+		wantHeader string
+		wantBody   string
+		wantRetry  bool
+	}{
+		{"buffered 429", 429, "/site/README.md", 429, "429", "429", true},
+		{"buffered 419", 419, "/site/README.md", 502, "419", "419", false},
+		{"buffered upstream 500", 500, "/site/README.md", 502, "500", "HTTP 500", false},
+		{"raw stream 429", 429, "/site/blob.dat?raw=1", 429, "429", "429", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			defer up.Close()
+
+			prov := provider.NewManager(2*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 1000, "")
+			r, reg := newTestServerWithProvider(t, prov, "")
+			if _, err := reg.Register(up.URL+"/o/repo", "site", "main", "gitea", nil, false); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+
+			w := doRequest(t, r, http.MethodGet, tc.target, "")
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d body=%s, want %d", w.Code, w.Body.String(), tc.wantStatus)
+			}
+			if !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Errorf("body = %s, want mention of %q", w.Body.String(), tc.wantBody)
+			}
+			if got := w.Header().Get("X-Gitweb-Upstream-Error"); got != tc.wantHeader {
+				t.Errorf("X-Gitweb-Upstream-Error = %q, want %q", got, tc.wantHeader)
+			}
+			if tc.wantRetry && w.Header().Get("Retry-After") != "1" {
+				t.Errorf("Retry-After = %q, want 1", w.Header().Get("Retry-After"))
+			}
+			if hits.Load() == 0 {
+				t.Error("upstream not called")
+			}
+		})
+	}
+}
+
+// TestGzipDecompressedTooLargeReturns413 压缩体积很小但解压后超过 maxSize 时，
+// 文本预览必须返回 413（而不是把超限文件写进文本缓存）。
+func TestGzipDecompressedTooLargeReturns413(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write(bytes.Repeat([]byte("a"), 400)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(compressed.Bytes())
+	}))
+	defer up.Close()
+
+	prov := provider.NewManager(2*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 80, 1000, "")
+	r, reg := newTestServerWithProvider(t, prov, "")
+	if _, err := reg.Register(up.URL+"/o/repo", "site", "main", "gitea", nil, false); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	w := doRequest(t, r, http.MethodGet, "/site/main.go?preview=auto&per_page=10", "")
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d body=%s, want 413", w.Code, w.Body.String())
+	}
+}
+
+// TestTextPageCacheBusySetsRetryAfter 文本缓存关闭/忙碌时 503 也带 Retry-After。
+func TestTextPageCacheBusySetsRetryAfter(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("package main\n"))
+	}))
+	defer up.Close()
+
+	prov := provider.NewManager(2*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 1000, "")
+	reg := registry.New()
+	if _, err := reg.Register(up.URL+"/o/repo", "site", "main", "gitea", nil, false); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	srv := New(reg, prov, cache.New(time.Minute, 16), render.New(), testBaseURL, "")
+	srv.Close() // 关闭文本缓存后 Load 返回 ErrTextBusy
+	ginEngine := srv.SetupRoutes()
+	tpl, err := web.LoadTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ginEngine.SetHTMLTemplate(tpl)
+
+	w := doRequest(t, ginEngine, http.MethodGet, "/site/main.go?preview=auto&per_page=10", "")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d body=%s, want 503", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Retry-After") != "1" {
+		t.Errorf("Retry-After = %q, want 1", w.Header().Get("Retry-After"))
+	}
+}
+
+// TestViewerRecognizes419UpstreamHeader 前端 httpErrorMsg 必须按真实上游状态
+// 419 识别 419 提示，不能再匹配 502（否则上游 502 会被误报成 419）。
+func TestViewerRecognizes419UpstreamHeader(t *testing.T) {
+	data, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	if !strings.Contains(html, "X-Gitweb-Upstream-Error') === '419'") {
+		t.Errorf("viewer.html 未按 '419' 匹配 X-Gitweb-Upstream-Error")
+	}
+	if strings.Contains(html, "X-Gitweb-Upstream-Error') === '502'") {
+		t.Errorf("viewer.html 仍在按旧约定匹配 '502'")
 	}
 }
