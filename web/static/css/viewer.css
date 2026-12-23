@@ -1197,7 +1197,7 @@ body {
     border: 1px solid var(--border);
     border-radius: var(--r-md);
 }
-.viewer-reading-dialog::backdrop { background: rgb(0 0 0 / .5); }
+.viewer-reading-dialog::backdrop { background: var(--dialog-backdrop); }
 .viewer-reading-dialog form { display: grid; gap: 12px; }
 .viewer-reading-dialog input, .viewer-reading-dialog button {
     color: var(--fg);

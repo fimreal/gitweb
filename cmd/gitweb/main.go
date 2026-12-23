@@ -75,7 +75,7 @@ func main() {
 			Cache: config.CacheConfig{
 				TTL:         60 * time.Second,
 				MaxEntries:  2048,
-				MaxFileSize: 5 * 1024 * 1024,
+				MaxFileSize: 50 * 1024 * 1024,
 			},
 			Fetch: config.FetchConfig{
 				Timeout: 30 * time.Second,
@@ -183,6 +183,10 @@ func main() {
 	renderer := render.New(cfg.Render.ExtraTextExts...)
 
 	srv := server.New(reg, providerMgr, cacheMgr, renderer, cfg.BaseURL, cfg.Password)
+	defer srv.Close()
+	cacheCtx, stopCache := context.WithCancel(context.Background())
+	defer stopCache()
+	go srv.RunCacheJanitor(cacheCtx)
 
 	r := srv.SetupRoutes()
 

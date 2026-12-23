@@ -24,6 +24,13 @@
     --input-bg: #f8fafc;
     --card-bg: #ffffff;
     --code-bg: #f6f8fa;
+    --dialog-backdrop: rgb(0 0 0 / .5);
+
+    /* Defaults for viewer geometry overridden by the reading controls. */
+    --reading-left: 0px;
+    --reading-right: 0px;
+    --reading-bottom: 0px;
+    --toc-depth: 0;
 
     /* ---------- 强调色 ----------
        --accent 用于链接与图标；主按钮底色单独给 --accent-solid，
@@ -96,6 +103,7 @@
     --input-bg: #0f172a;
     --card-bg: #1e293b;
     --code-bg: #1e293b;
+    --dialog-backdrop: rgb(0 0 0 / .5);
 
     --accent: #60a5fa;
     --accent-hover: #93c5fd;

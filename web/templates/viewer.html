@@ -299,6 +299,7 @@
     const SAVE_DAYS = 7;
     let allFiles = [];
     let currentPath = '';
+    let fileLoadID = 0;
     let viewSourceMode = false; // 源码模式：true=当前 content-area 显示原始源码
     let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
     let authResolve = null; // 凭据弹窗的 resolve
@@ -315,6 +316,10 @@
         if (resp.status === 429) {
             return currentLang === 'zh' ? '请求过于频繁，请稍后再试' : 'Too many requests, please try again later';
         }
+        if (resp.headers.get('X-Gitweb-Upstream-Error') === '502') return currentLang === 'zh' ? '仓库服务或其代理返回 HTTP 419' : 'The repository service or its proxy returned HTTP 419';
+        if (resp.status === 504) return currentLang === 'zh' ? '下载超时，请检查代理或仓库服务' : 'Download timed out; check the proxy or repository service';
+        if (resp.status === 413) return currentLang === 'zh' ? '文件超过服务端大小限制' : 'File exceeds the server size limit';
+        if (resp.status === 503) return currentLang === 'zh' ? '服务暂忙，请稍后重试' : 'Service busy, please retry shortly';
         return currentLang === 'zh' ? fallbackZh : fallbackEn;
     }
 
@@ -1546,7 +1551,7 @@
             },
             // has 只查询，不 bump LRU —— 鼠标扫过不等于「刚用过」。
             has: function (path) { return map.has(key(path, false)) || map.has(key(path, true)); },
-            clear: function () { map.clear(); bytes = 0; markCachedRows(); }
+            clear: function () { ++fileLoadID; map.clear(); bytes = 0; markCachedRows(); }
         };
     })();
 
@@ -1564,9 +1569,17 @@
     }
 
     // ---------- 文件加载 ----------
-    // 以源码模式加载文件（raw=1 拿原始字节，pre/code 展示）。供「显示源代码」按钮和
+    function previewURL(path) {
+        return '/' + pathID + '/' + path.split('/').map(encodeURIComponent).join('/') + refQuery();
+    }
+    function isPageResponse(resp) {
+        return resp.headers.get('X-Gitweb-Text-Page') === '1';
+    }
+
+    // 源码以文本展示；长文件仅加载当前页。供「显示源代码」按钮和
     // 源码模式下切换文件复用。图片无源码概念，调用方应自行跳过。
     async function loadFileSource(path) {
+        const loadID = ++fileLoadID, url = previewURL(path);
         const area = document.getElementById('content-area');
         document.getElementById('reading-bar').replaceChildren();
         const cached = contentCache.get(path, true);
@@ -1576,7 +1589,8 @@
         }
         showLoadingProgress(area, currentLang === 'zh' ? '加载源码...' : 'Loading source...');
         try {
-            const resp = await authFetch('/' + pathID + '/' + encodeURI(path) + refQuery() + '&raw=1');
+            const resp = await authFetch(url + '&preview=source&per_page=' + linesPerPage);
+            if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed (' + resp.status + ')');
                 area.innerHTML = '<div class="error">' + msg + '</div>';
@@ -1584,9 +1598,12 @@
                 return;
             }
             const text = await readWithProgress(resp);
+            if (loadID !== fileLoadID) return;
+            if (isPageResponse(resp)) return renderTextWithPagination(area, path, '', true, { url, loadID, first: JSON.parse(text) });
             contentCache.set(path, true, text);
             renderTextWithPagination(area, path, text, true);
         } catch (err) {
+            if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed: ' + err.message;
             area.innerHTML = '<div class="error">' + msg + '</div>';
             toast.error(msg);
@@ -1594,6 +1611,7 @@
     }
 
     async function loadFile(path) {
+        const loadID = ++fileLoadID, url = previewURL(path);
         currentPath = path;
         document.getElementById('reading-bar').replaceChildren();
         const area = document.getElementById('content-area');
@@ -1608,7 +1626,7 @@
         try {
             // HTML：iframe sandbox 承载（不加 allow-scripts，防恶意脚本逃逸）
             if (lower.endsWith('.html') || lower.endsWith('.htm')) {
-                renderHTMLInIframe(path);
+                renderHTMLInIframe(path, loadID);
                 return;
             }
             // 图片：直接 <img>
@@ -1623,7 +1641,8 @@
                 return;
             }
             showLoadingProgress(area, currentLang === 'zh' ? '加载中...' : 'Loading...');
-            const resp = await authFetch('/' + pathID + '/' + encodeURI(path) + refQuery());
+            const resp = await authFetch(url + '&preview=auto&per_page=' + linesPerPage);
+            if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')');
                 area.innerHTML = '<div class="error">' + msg + '</div>';
@@ -1631,18 +1650,21 @@
                 return;
             }
             const html = await readWithProgress(resp);
+            if (loadID !== fileLoadID) return;
+            if (isPageResponse(resp)) return renderTextWithPagination(area, path, '', true, { url, loadID, first: JSON.parse(html) });
             contentCache.set(path, false, html);
             renderTextWithPagination(area, path, html);
         } catch (err) {
+            if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed to load: ' + err.message;
             area.innerHTML = '<div class="error">' + msg + '</div>';
             toast.error(msg);
         }
     }
 
-    function renderHTMLInIframe(path) {
+    function renderHTMLInIframe(path, loadID) {
         const area = document.getElementById('content-area');
-        const fileURL = '/' + pathID + '/' + encodeURI(path) + refQuery();
+        const fileURL = previewURL(path);
 
         const cached = contentCache.get(path, false);
         if (cached !== null) { mountHTMLPreview(area, fileURL, cached); return; }
@@ -1650,6 +1672,7 @@
         showLoadingProgress(area, currentLang === 'zh' ? '加载中...' : 'Loading...');
 
         authFetch(fileURL).then(async resp => {
+            if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')');
                 area.innerHTML = '<div class="error">' + msg + '</div>';
@@ -1657,9 +1680,11 @@
                 return;
             }
             const html = await readWithProgress(resp);
+            if (loadID !== fileLoadID) return;
             contentCache.set(path, false, html);
             mountHTMLPreview(area, fileURL, html);
         }).catch(err => {
+            if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed to load: ' + err.message;
             area.innerHTML = '<div class="error">' + msg + '</div>';
             toast.error(msg);
@@ -1760,7 +1785,7 @@
         return toc;
     }
 
-    function renderTextWithPagination(area, path, html, rawMode = false) {
+    function renderTextWithPagination(area, path, html, rawMode = false, remote = null) {
         const bar = document.getElementById('reading-bar');
         bar.replaceChildren();
         const isSource = rawMode || (html.startsWith('<pre><code>') && html.endsWith('</code></pre>'));
@@ -1781,7 +1806,10 @@
         if (lines.length > 1 && lines.at(-1) === '') lines.pop();
         let page = 1;
         let collapsed = false;
-        const headings = [];
+        let requestID = 0;
+        let current = null;
+        let snapshot = remote?.first;
+        const headings = snapshot?.headings || [];
         const declaration = /^(?:(?:export|default|async|pub|public|abstract)\s+)*(?:function|class|interface|type|enum|struct|trait|def|func|fn)\s+[\w$]+/;
         const section = /^(?:#{1,6}\s+|\[[^\]]+\]\s*$|(?:(?:\/\/|#|\/\*|<!--)\s*(?:[-=#]+\s*|(?:MARK|region|section)\b)))/i;
         const anchor = /^(?:<h[1-6]\b|<[a-z][\w:-]*\b[^>]*\sid\s*=)/i;
@@ -1789,13 +1817,49 @@
             const title = line.trim();
             if (title && (declaration.test(title) || section.test(title) || anchor.test(title))) headings.push({ line: index, label: title.slice(0, 100) });
         });
-        function renderPage(requested, focusPage = false) {
+        async function renderPage(requested, focusPage = false) {
             const perPage = linesPerPage;
-            const total = Math.ceil(lines.length / perPage);
-            page = Math.max(1, Math.min(total, requested));
-            const start = (page - 1) * perPage, end = Math.min(start + perPage, lines.length);
+            const id = ++requestID;
+            let data;
+            if (remote) {
+                data = [current, snapshot].find(p => p?.page === requested && p.per_page === perPage);
+                if (!data) {
+                    const controls = bar.querySelector('.reading-controls');
+                    controls?.setAttribute('aria-busy', 'true');
+                    try {
+                        const resp = await authFetch(remote.url + '&page=' + requested + '&per_page=' + perPage);
+                        if (!resp.ok) throw new Error(httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')'));
+                        data = JSON.parse(await readWithProgress(resp));
+                    } catch (err) {
+                        if (id === requestID && remote.loadID === fileLoadID) toast.error(err.message);
+                        return false;
+                    } finally {
+                        if (id === requestID) controls?.removeAttribute('aria-busy');
+                    }
+                }
+                if (id !== requestID || remote.loadID !== fileLoadID) return false;
+                snapshot = null;
+            } else {
+                const total = Math.ceil(lines.length / perPage);
+                const selected = Math.max(1, Math.min(total, requested));
+                const from = (selected - 1) * perPage, to = Math.min(from + perPage, lines.length);
+                data = { page: selected, start_line: from + 1, end_line: to, total_pages: total, total_lines: lines.length, content: lines.slice(from, to).join('\n') };
+            }
+            if (remote && JSON.stringify(current?.headings) !== JSON.stringify(data.headings)) renderToc(data.headings);
+            current = data;
+            page = data.page;
+            const total = data.total_pages;
+            const start = data.start_line - 1, end = data.end_line;
             const container = document.createElement('div'); container.className = 'code-container';
-            container.innerHTML = '<div class="code-header"><span class="code-filename">' + escapeHtml(path) + ' (' + (currentLang === 'zh' ? '行 ' : 'Lines ') + (start + 1) + '-' + end + ' / ' + lines.length + ')</span></div><div class="code-content" data-line-offset="' + start + '"><pre><code>' + escapeHtml(lines.slice(start, end).join('\n')) + '</code></pre></div>';
+            container.innerHTML = '<div class="code-header"><span class="code-filename"></span></div><div class="code-content" data-line-offset="' + start + '"><pre><code></code></pre></div>';
+            const suffix = data.start_line + '-' + end + ' / ' + data.total_lines + ')';
+            setReadingLabel(container.querySelector('.code-filename'), path + ' (Lines ' + suffix, path + ' (行 ' + suffix);
+            if (data.truncated) {
+                const note = document.createElement('p');
+                setReadingLabel(note, 'Page preview shortened. Download the file for the full text.', '本页预览已截短。请下载文件查看完整内容。');
+                container.querySelector('.code-header').after(note);
+            }
+            container.querySelector('code').textContent = data.content;
             area.replaceChildren(container); applyLineNumbers();
             if (total > 1) {
                 const controls = document.createElement('nav');
@@ -1816,7 +1880,11 @@
                 };
                 syncCollapse();
                 previous.addEventListener('click', () => renderPage(page - 1, true)); next.addEventListener('click', () => renderPage(page + 1, true));
-                const validate = () => { const value = Number(input.value); if (/^\d+$/.test(input.value) && value >= 1 && value <= total && value !== page) renderPage(value, true); else input.value = page; };
+                const validate = () => {
+                    const value = Number(input.value);
+                    if (/^\d+$/.test(input.value) && value >= 1 && value <= total && value !== page) renderPage(value, true);
+                    input.value = page;
+                };
                 input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); validate(); } }); input.addEventListener('blur', validate);
                 collapse.addEventListener('click', () => { collapsed = !collapsed; syncCollapse(); });
                 controls.append(previous, label, next, collapse);
@@ -1829,22 +1897,29 @@
             const code = container.querySelector('code');
             code.tabIndex = -1;
             if (focusPage) code.focus({ preventScroll: true });
+            return true;
         }
 
-        const toc = createContents(headings, entry => {
+        function renderToc(entries) {
+            bar.querySelector('.viewer-toc')?.remove();
+            const toc = createContents(entries, jumpToLine);
+            if (toc) bar.append(toc);
+        }
+        async function jumpToLine(entry) {
             const targetPage = Math.floor(entry.line / linesPerPage) + 1;
-            if (targetPage !== page) renderPage(targetPage);
+            if ((targetPage !== page || (remote && current?.per_page !== linesPerPage)) && !await renderPage(targetPage)) return;
+            if (remote && remote.loadID !== fileLoadID) return;
             const code = area.querySelector('.code-container code');
-            const offset = lines.slice((targetPage - 1) * linesPerPage, entry.line)
+            const offset = current.content.split('\n').slice(0, entry.line - current.start_line + 1)
                 .reduce((sum, line) => sum + line.length + 1, 0);
-            const node = code.firstChild;
-            if (!node) return;
+            const node = code?.firstChild;
+            if (!node || entry.line < current.start_line - 1 || entry.line >= current.end_line || offset >= node.length) return;
             const range = document.createRange();
             range.setStart(node, offset);
             range.setEnd(node, offset + 1);
             focusReadingTarget(area, code, range.getBoundingClientRect());
-        });
-        if (toc) bar.append(toc);
+        }
+        if (!remote) renderToc(headings);
         renderPage(page);
     }
 

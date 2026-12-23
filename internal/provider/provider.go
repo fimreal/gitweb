@@ -21,6 +21,7 @@ import (
 var (
 	ErrNotFound     = errors.New("file not found")
 	ErrTooLarge     = errors.New("file too large")
+	ErrUpstream419  = errors.New("upstream raw service or proxy returned HTTP 419")
 	ErrAuthRequired = errors.New("authentication required")
 	ErrRateLimited  = errors.New("rate limit exceeded for this host")
 )
@@ -111,6 +112,8 @@ func mapStatus(resp *http.Response, providerName string, auth *Auth) error {
 		return ErrNotFound
 	case http.StatusOK:
 		return nil
+	case 419:
+		return ErrUpstream419
 	}
 	return fmt.Errorf("%s returned %d", providerName, resp.StatusCode)
 }
@@ -291,8 +294,8 @@ func (m *Manager) getLimiter(host string) *rate.Limiter {
 	}
 
 	limiter := rate.NewLimiter(rate.Limit(m.rateLimit)/60, m.rateBurst) // rate.Limit 是每秒请求数
-	m.rateLimiters.Store(host, limiter)
-	return limiter
+	actual, _ := m.rateLimiters.LoadOrStore(host, limiter)
+	return actual.(*rate.Limiter)
 }
 
 func (m *Manager) Fetch(ctx context.Context, providerType, gitURL, ref, filepath string, auth *Auth) ([]byte, error) {
@@ -403,8 +406,15 @@ func (r *maxSizeReader) Read(p []byte) (int, error) {
 	if r.read > r.limit {
 		return 0, ErrTooLarge
 	}
+	remaining := r.limit - r.read
+	if remaining < int64(len(p)) {
+		p = p[:remaining+1] // Read one extra byte to distinguish EOF from overflow.
+	}
 	n, err := r.ReadCloser.Read(p)
 	r.read += int64(n)
+	if int64(n) > remaining {
+		return int(remaining), ErrTooLarge
+	}
 	return n, err
 }
 
@@ -605,7 +615,7 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 			resp.Body.Close()
 		default:
 			resp.Body.Close()
-			return nil, fmt.Errorf("gitea returned %d", resp.StatusCode)
+			return nil, mapStatus(resp, "gitea", auth)
 		}
 	}
 

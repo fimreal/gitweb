@@ -118,7 +118,7 @@ state_file: /var/lib/gitweb/gitweb.state.json  # 换成你自己的绝对路径
 cache:
   ttl: 60s
   max_entries: 2048
-  max_file_size: 5242880  # 5MB
+  max_file_size: 52428800  # 50MB
 
 fetch:
   timeout: 10s
@@ -150,6 +150,12 @@ sites:
 ```
 
 > 这是一个**公共服务**：没有注册鉴权，任何人都可以注册仓库。依赖 SSRF 防护、文件大小限制和缓存/超时上限来约束滥用。
+
+### 大文本分页
+
+`GET /<pathid>/<file>?page=2&per_page=1000` 返回文本源码及 `page`、`per_page`、`total_lines`、`total_pages`、`start_line`、`end_line`。页码和行范围从 1 开始，`per_page` 限制在 1–5000。`raw=1` 和 `embed=1` 不受分页参数影响。
+
+首次预览要从上游完整读入一次，之后只给浏览器发送目标页；HTML 沙箱和 Markdown 渲染仍以完整文档为单位。分页源文存入系统临时目录（权限 `0600`），最多保留 8 份，同时允许 4 次填充。每份受 `cache.max_file_size`（默认 50 MiB）和 128 MiB 硬上限限制。运行时按 `cache.ttl` 定期清理，每次巡检间隔不超过 1 分钟。内存内容缓存上限为 32 MiB；分页正文过长时会提示截短，原文件仍可通过 `raw=1` 下载。已有显式设置的大小限制不会被新默认值覆盖。
 
 ### 站点 state 文件
 
