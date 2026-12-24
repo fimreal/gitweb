@@ -21,6 +21,8 @@ func TestViewerOrientationReflowContracts(t *testing.T) {
 	for _, want := range []string{
 		"function prefersBottomDock()",
 		"function clearWindowInlineGeometry()",
+		"function suppressResizeSaveForFrame(",
+		"lastClampedSize",
 		"function clampFloatingWindow(",
 		"function clampMinimizedIsland()",
 		"function clampDockSize(",

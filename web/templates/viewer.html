@@ -2098,6 +2098,20 @@
         }
 
         let suppressResizeSave = false;
+        let clampSeq = 0;
+        let lastClampedSize = null;
+        function suppressResizeSaveForFrame(w, h) {
+            suppressResizeSave = true;
+            lastClampedSize = (Number.isFinite(w) && Number.isFinite(h)) ? { w: Math.round(w), h: Math.round(h) } : null;
+            const seq = ++clampSeq;
+            // 同帧执行顺序为 resize -> rAF -> layout -> ResizeObserver -> paint，单次 rAF 会在 RO
+            // 回调之前复位；双 rAF 覆盖完整布局与 RO 周期，叠加 lastClampedSize 快照比对兜底延迟回调。
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    if (seq === clampSeq) suppressResizeSave = false;
+                });
+            });
+        }
         function computeFloatingGeometry(opts) {
             opts = opts || {};
             const vw = vvW(), vh = vvH(), margin = 8;
@@ -2128,7 +2142,7 @@
         function clampFloatingWindow(opts) {
             opts = opts || {};
             const g = computeFloatingGeometry(opts);
-            suppressResizeSave = true;
+            suppressResizeSaveForFrame(g.w, g.h);
             win.style.width = g.w + 'px';
             win.style.height = g.h + 'px';
             win.style.left = g.x + 'px';
@@ -2137,8 +2151,8 @@
             win.style.bottom = 'auto';
             win.style.transform = '';
             win.style.transition = '';
-            requestAnimationFrame(() => { suppressResizeSave = false; });
             if (opts.persist) {
+                lastClampedSize = null;
                 persistPos({ winLeft: g.x, winTop: g.y, winWidth: g.w, winHeight: g.h });
             }
             return g;
@@ -2157,8 +2171,11 @@
                 if (suppressResizeSave) return;
                 for (const en of entries) {
                     if (win.classList.contains('minimized') || win.classList.contains('docked') || win.classList.contains('morphing')) continue;
-                    const bw = win.offsetWidth, bh = win.offsetHeight;
-                    if (bw >= 120 && bh >= 120) {
+                    const bw = Math.round(win.offsetWidth), bh = Math.round(win.offsetHeight);
+                    if (bw < 120 || bh < 120) continue;
+                    if (lastClampedSize && Math.abs(bw - lastClampedSize.w) <= 1 && Math.abs(bh - lastClampedSize.h) <= 1) continue;
+                    lastClampedSize = null;
+                    if (pos.winWidth !== bw || pos.winHeight !== bh) {
                         persistPos({ winWidth: bw, winHeight: bh });
                     }
                 }
@@ -2212,12 +2229,16 @@
                 finished = true;
                 win.classList.remove('morphing', 'morph-icon-in');
                 if (dir === 'restore' && !win.classList.contains('docked') && !win.classList.contains('minimized')) {
-                    // 还原后保存有效位置/尺寸
+                    // 还原后仅补齐尚未保存过的坐标/尺寸，不以窄屏或矮屏被动钳制值覆盖既有用户尺寸
                     const l = parseFloat(win.style.left), t = parseFloat(win.style.top);
                     const w = parseFloat(win.style.width), h = parseFloat(win.style.height);
-                    if (Number.isFinite(l) && Number.isFinite(t) && Number.isFinite(w) && Number.isFinite(h)) {
-                        persistPos({ winLeft: l, winTop: t, winWidth: w, winHeight: h });
-                    }
+                    const patch = {};
+                    if (pos.winLeft == null && Number.isFinite(l)) patch.winLeft = l;
+                    if (pos.winTop == null && Number.isFinite(t)) patch.winTop = t;
+                    if (pos.winWidth == null && Number.isFinite(w)) patch.winWidth = w;
+                    if (pos.winHeight == null && Number.isFinite(h)) patch.winHeight = h;
+                    if (Object.keys(patch).length > 0) persistPos(patch);
+                    suppressResizeSaveForFrame(w, h);
                 }
             };
             // transitionend 监听 width（最长稳定属性）
@@ -2372,6 +2393,7 @@
             // 先计算展开态目标尺寸与位置，避免在 minimized 48×48 状态下读取 offsetWidth 错误
             const g = computeFloatingGeometry();
             const apply = () => {
+                suppressResizeSaveForFrame(g.w, g.h);
                 win.classList.remove('minimized', 'snapped', 'snap-left', 'snap-right', 'snap-top', 'snap-bottom');
                 win.style.width = g.w + 'px';
                 win.style.height = g.h + 'px';
@@ -2466,7 +2488,8 @@
             clearWindowInlineGeometry();
             // 恢复到浮窗态并严格钳制到当前视口，避免从横屏停靠退出时跳出竖屏可视区
             if (restoreX != null && restoreY != null) {
-                clampFloatingWindow({ preferX: restoreX, preferY: restoreY, persist: true });
+                const g = clampFloatingWindow({ preferX: restoreX, preferY: restoreY });
+                persistPos({ winLeft: g.x, winTop: g.y });
             } else {
                 clampFloatingWindow();
             }
