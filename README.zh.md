@@ -265,7 +265,7 @@ Gitea 的 `ref` 支持分支、tag、commit SHA 三种。Gitea raw 端点区分�
 - `http://localhost:8080/mysite/data.txt` → 渲染 `data.txt`
 - `http://localhost:8080/mysite/page.html` → 在沙箱 iframe 中展示 `page.html`
 
-长文本文件会在客户端分页展示。
+大文本由服务端按行分页返回（小文件在浏览器本地切页）；默认每页 1000 行，可在设置中改为 1–5000 行。
 
 ### 文件搜索
 

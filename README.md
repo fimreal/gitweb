@@ -287,7 +287,7 @@ After registering a repository with pathid `mysite`:
 - `http://localhost:8080/mysite/data.txt` → renders `data.txt`
 - `http://localhost:8080/mysite/page.html` → shows `page.html` in a sandboxed iframe
 
-Long plain-text files are paginated client-side.
+Large plain-text files are paginated server-side by line (small files are paged locally in the browser). The default is 1000 lines per page, configurable from 1 to 5000 in Settings.
 
 ### Finding files
 
