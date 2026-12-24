@@ -1942,12 +1942,21 @@
     const POS_KEY = 'gitweb_viewer_pos';
     function loadPos() { try { return JSON.parse(localStorage.getItem(POS_KEY)) || {}; } catch (e) { return {}; } }
     function savePos(patch) {
-        const cur = loadPos();
-        localStorage.setItem(POS_KEY, JSON.stringify(Object.assign(cur, patch)));
+        try {
+            const cur = loadPos();
+            localStorage.setItem(POS_KEY, JSON.stringify(Object.assign(cur, patch)));
+        } catch (e) {}
     }
 
+    function vvW() {
+        const iw = window.innerWidth || document.documentElement.clientWidth || 320;
+        const vvw = window.visualViewport && window.visualViewport.width;
+        return Math.round(vvw ? Math.min(iw, vvw) : iw);
+    }
     function vvH() {
-        return (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+        const ih = window.innerHeight || document.documentElement.clientHeight || 480;
+        const vvh = window.visualViewport && window.visualViewport.height;
+        return Math.round(vvh ? Math.min(ih, vvh) : ih);
     }
 
     // 通用拖动：在 handle(s) 上按下时移动 el。handle 可为元素或数组。
@@ -1974,22 +1983,23 @@
             const dx = clientX - startX, dy = clientY - startY;
             if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
             const w = el.offsetWidth, h = el.offsetHeight;
+            const vw = vvW(), vh = vvH();
             let x = clientX - ox, y = clientY - oy;
             if (opts.allowOverflow) {
                 // 允许部分超出视口（贴边半隐入），但仍保留至少一部分可见
-                x = Math.max(-w + 16, Math.min(x, window.innerWidth - 16));
-                y = Math.max(-h + 16, Math.min(y, vvH() - 16));
+                x = Math.max(-w + 16, Math.min(x, vw - 16));
+                y = Math.max(-h + 16, Math.min(y, vh - 16));
             } else {
-                x = Math.max(0, Math.min(x, window.innerWidth - w));
-                y = Math.max(0, Math.min(y, vvH() - h));
+                x = Math.max(0, Math.min(x, Math.max(0, vw - w)));
+                y = Math.max(0, Math.min(y, Math.max(0, vh - h)));
             }
             el.style.left = x + 'px';
             el.style.top = y + 'px';
             el.style.right = 'auto'; el.style.bottom = 'auto';
             // 计算元素边缘到视口边缘的距离（允许负数=超出）
             const edges = {
-                left: x, right: window.innerWidth - (x + w),
-                top: y, bottom: vvH() - (y + h)
+                left: x, right: vw - (x + w),
+                top: y, bottom: vh - (y + h)
             };
             let edge = 'left', dist = edges.left;
             for (const k in edges) { if (edges[k] < dist) { dist = edges[k]; edge = k; } }
@@ -2032,11 +2042,15 @@
 
         // 同步真实 header 高度到 CSS 变量 --header-h，供 dock 侧栏顶部位置与标题栏高度对齐。
         // viewer-header 高度随内容/字号变化，写死 52px 会让 dock 分隔线与页头下边框错位。
+        let headerH = 52;
         function syncHeaderH() {
             const h = document.querySelector('.viewer-header');
             if (!h) return;
             const real = Math.round(h.getBoundingClientRect().height);
-            if (real > 0) document.documentElement.style.setProperty('--header-h', real + 'px');
+            if (real > 0) {
+                headerH = real;
+                document.documentElement.style.setProperty('--header-h', real + 'px');
+            }
         }
         syncHeaderH();
         window.addEventListener('resize', syncHeaderH);
@@ -2046,29 +2060,106 @@
         }
 
         const pos = loadPos();
+        function persistPos(patch) {
+            Object.assign(pos, patch);
+            savePos(patch);
+        }
+
         const SNAP_DIST = 12;        // 元素边缘离视口边 ≤ 此值才吸附（像素）
         const DOCK_SIZE = 48;        // 迷你浮岛逻辑尺寸（与 CSS 一致；视觉缩放靠 transform）
         const EASE = 'cubic-bezier(0.16, 1, 0.3, 1)';      // 苹果大形变缓动
         const EASE_SNAP = 'cubic-bezier(0.32, 0.72, 0, 1)'; // 吸附滑入缓动
 
-        // 恢复窗口位置/尺寸
-        if (pos.winLeft != null) { win.style.left = pos.winLeft + 'px'; win.style.top = pos.winTop + 'px'; win.style.right = 'auto'; }
-        if (pos.winWidth != null) win.style.width = pos.winWidth + 'px';
-        if (pos.winHeight != null) win.style.height = pos.winHeight + 'px';
+        // 检测竖屏（高度 > 宽度）与极窄屏（宽度 < 480px，侧栏最小宽度会挤压正文）
+        function isPortrait() {
+            return vvH() > vvW();
+        }
+        function prefersBottomDock() {
+            return isPortrait() || vvW() < 480;
+        }
+        function clearTransientClasses() {
+            win.classList.remove(
+                'morphing', 'morph-icon-in',
+                'morph-dir-minimize', 'morph-dir-restore',
+                'morphing-icon-in', 'morphing-icon-out',
+                'dragging'
+            );
+        }
+        function clearWindowInlineGeometry() {
+            win.style.left = '';
+            win.style.top = '';
+            win.style.right = '';
+            win.style.bottom = '';
+            win.style.width = '';
+            win.style.height = '';
+            win.style.transform = '';
+            win.style.transition = '';
+            win.style.animation = '';
+        }
+
+        let suppressResizeSave = false;
+        function computeFloatingGeometry(opts) {
+            opts = opts || {};
+            const vw = vvW(), vh = vvH(), margin = 8;
+            const maxW = Math.max(180, Math.min(Math.floor(vw * 0.9), vw - margin * 2));
+            const maxH = Math.max(160, Math.min(Math.floor(vh * 0.72), vh - margin * 2));
+            const minW = Math.min(220, maxW);
+            const minH = Math.min(180, maxH);
+            const desiredW = Number.isFinite(pos.winWidth) && pos.winWidth > 0 ? pos.winWidth : 320;
+            const desiredH = Number.isFinite(pos.winHeight) && pos.winHeight > 0 ? pos.winHeight : 520;
+            const w = Math.round(Math.max(minW, Math.min(desiredW, maxW)));
+            const h = Math.round(Math.max(minH, Math.min(desiredH, maxH)));
+
+            const defaultX = vw - w - Math.min(24, Math.max(margin, Math.floor((vw - w) / 2)));
+            const defaultY = Math.min(80, Math.max(margin, headerH + 8));
+            let rawX = opts.preferX != null ? opts.preferX : (Number.isFinite(pos.winLeft) ? pos.winLeft : defaultX);
+            let rawY = opts.preferY != null ? opts.preferY : (Number.isFinite(pos.winTop) ? pos.winTop : defaultY);
+            if (!Number.isFinite(rawX)) rawX = defaultX;
+            if (!Number.isFinite(rawY)) rawY = defaultY;
+
+            const minX = vw - w >= margin * 2 ? margin : Math.max(0, Math.floor((vw - w) / 2));
+            const maxX = Math.max(minX, vw - w - (vw - w >= margin * 2 ? margin : 0));
+            const minY = vh - h >= margin * 2 ? margin : Math.max(0, Math.floor((vh - h) / 2));
+            const maxY = Math.max(minY, vh - h - (vh - h >= margin * 2 ? margin : 0));
+            const x = Math.round(Math.max(minX, Math.min(rawX, maxX)));
+            const y = Math.round(Math.max(minY, Math.min(rawY, maxY)));
+            return { x, y, w, h };
+        }
+        function clampFloatingWindow(opts) {
+            opts = opts || {};
+            const g = computeFloatingGeometry(opts);
+            suppressResizeSave = true;
+            win.style.width = g.w + 'px';
+            win.style.height = g.h + 'px';
+            win.style.left = g.x + 'px';
+            win.style.top = g.y + 'px';
+            win.style.right = 'auto';
+            win.style.bottom = 'auto';
+            win.style.transform = '';
+            win.style.transition = '';
+            requestAnimationFrame(() => { suppressResizeSave = false; });
+            if (opts.persist) {
+                persistPos({ winLeft: g.x, winTop: g.y, winWidth: g.w, winHeight: g.h });
+            }
+            return g;
+        }
 
         // ---- 窗口拖动（仅标题栏；展开态） ----
         makeDraggable(win, titlebar, {
             ignoreOn: e => e.target.closest('button') != null, // 点按钮不拖
-            onMove: (x, y) => savePos({ winLeft: x, winTop: y })
+            onMove: (x, y) => persistPos({ winLeft: x, winTop: y })
         });
 
         // 监听窗口尺寸变化（resize 句柄）持久化
-        // 仅在浮窗态保存尺寸；docked 态的尺寸由 --dock-w/--dock-h 管理，不应覆盖浮窗尺寸
+        // 仅在浮窗稳定态保存用户手动调出的尺寸；docked/minimized/morphing 及视口被动钳制时不覆盖
         if (window.ResizeObserver) {
             const ro = new ResizeObserver(entries => {
+                if (suppressResizeSave) return;
                 for (const en of entries) {
-                    if (!win.classList.contains('minimized') && !win.classList.contains('docked')) {
-                        savePos({ winWidth: en.contentRect.width, winHeight: en.contentRect.height });
+                    if (win.classList.contains('minimized') || win.classList.contains('docked') || win.classList.contains('morphing')) continue;
+                    const bw = win.offsetWidth, bh = win.offsetHeight;
+                    if (bw >= 120 && bh >= 120) {
+                        persistPos({ winWidth: bw, winHeight: bh });
                     }
                 }
             });
@@ -2087,8 +2178,8 @@
             // 记录当前展开态位置/尺寸，作为 transition 的起点（确保 inline style 有值）
             if (dir === 'minimize') {
                 const r = win.getBoundingClientRect();
-                if (pos.winLeft == null) { pos.winLeft = r.left; pos.winTop = r.top; savePos({ winLeft: r.left, winTop: r.top }); }
-                if (pos.winWidth == null) { pos.winWidth = r.width; pos.winHeight = r.height; savePos({ winWidth: r.width, winHeight: r.height }); }
+                if (pos.winLeft == null) persistPos({ winLeft: r.left, winTop: r.top });
+                if (pos.winWidth == null) persistPos({ winWidth: r.width, winHeight: r.height });
                 win.style.width = r.width + 'px';
                 win.style.height = r.height + 'px';
                 win.style.left = r.left + 'px';
@@ -2120,10 +2211,13 @@
                 if (finished) return;
                 finished = true;
                 win.classList.remove('morphing', 'morph-icon-in');
-                if (dir === 'restore') {
-                    // 还原后保存位置/尺寸
-                    savePos({ winLeft: parseFloat(win.style.left), winTop: parseFloat(win.style.top),
-                              winWidth: parseFloat(win.style.width), winHeight: parseFloat(win.style.height) });
+                if (dir === 'restore' && !win.classList.contains('docked') && !win.classList.contains('minimized')) {
+                    // 还原后保存有效位置/尺寸
+                    const l = parseFloat(win.style.left), t = parseFloat(win.style.top);
+                    const w = parseFloat(win.style.width), h = parseFloat(win.style.height);
+                    if (Number.isFinite(l) && Number.isFinite(t) && Number.isFinite(w) && Number.isFinite(h)) {
+                        persistPos({ winLeft: l, winTop: t, winWidth: w, winHeight: h });
+                    }
                 }
             };
             // transitionend 监听 width（最长稳定属性）
@@ -2208,30 +2302,59 @@
             setTimeout(finish, DUR + 80);
         }
 
-        // ---- 缩为迷你浮岛（带 FLIP） ----
+        function computeMiniIslandPos() {
+            const vw = vvW(), vh = vvH(), s = DOCK_SIZE, margin = 8;
+            let x = Number.isFinite(pos.dockLeft) ? pos.dockLeft : (vw - s - margin);
+            let y = Number.isFinite(pos.dockTop) ? pos.dockTop : (vh - s - margin);
+            let snap = pos.dockSnap || null;
+            const maxX = Math.max(margin, vw - s - margin);
+            const maxY = Math.max(margin, vh - s - margin);
+            if (snap === 'left') {
+                x = -s / 2;
+                y = Math.max(margin, Math.min(y, maxY));
+            } else if (snap === 'right') {
+                x = vw - s / 2;
+                y = Math.max(margin, Math.min(y, maxY));
+            } else if (snap === 'top') {
+                x = Math.max(margin, Math.min(x, maxX));
+                y = -s / 2;
+            } else if (snap === 'bottom') {
+                x = Math.max(margin, Math.min(x, maxX));
+                y = vh - s / 2;
+            } else {
+                x = Math.max(margin, Math.min(x, maxX));
+                y = Math.max(margin, Math.min(y, maxY));
+                snap = null;
+            }
+            return { x: Math.round(x), y: Math.round(y), snap };
+        }
+        function clampMinimizedIsland() {
+            clearTransientClasses();
+            win.style.width = '';
+            win.style.height = '';
+            win.style.transform = '';
+            win.style.transition = '';
+            const next = computeMiniIslandPos();
+            applyDockPos(next.x, next.y, next.snap);
+            if (pos.dockLeft !== next.x || pos.dockTop !== next.y || pos.dockSnap !== next.snap) {
+                persistPos({ dockLeft: next.x, dockTop: next.y, dockSnap: next.snap });
+            }
+        }
+
+        // ---- 缩为迷你浮岛 ----
         function toMiniIsland(skipAnim) {
             // 若当前是停靠态，先退出停靠再最小化（避免 docked 与 minimized class 共存冲突）
             if (win.classList.contains('docked')) undock();
-            // 首次最小化：把浮岛放到右下角附近（若没有保存位置）
-            if (pos.dockLeft == null) {
-                const x = window.innerWidth - 56, y = vvH() - 56;
-                pos.dockLeft = x; pos.dockTop = y; pos.dockSnap = null;
-            } else {
-                // 已有保存位置：检查是否还在当前视口内（横竖屏切换后可能越界）
-                const w = 56, h = 56;
-                if (pos.dockLeft > window.innerWidth - w || pos.dockTop > vvH() - h ||
-                    pos.dockLeft < 0 || pos.dockTop < 0) {
-                    pos.dockLeft = window.innerWidth - 56;
-                    pos.dockTop = vvH() - 56;
-                    pos.dockSnap = null;
-                }
-            }
+            const next = computeMiniIslandPos();
+            persistPos({ dockLeft: next.x, dockTop: next.y, dockSnap: next.snap });
             const apply = () => {
-                applyDockPos(pos.dockLeft, pos.dockTop, pos.dockSnap);
+                applyDockPos(next.x, next.y, next.snap);
                 win.classList.add('minimized');
             };
             if (skipAnim) {
                 // 启动时直接切迷你态，不做动画（避免与 win-pop 入场动画的 transform 冲突）
+                clearTransientClasses();
+                clearWindowInlineGeometry();
                 win.style.transition = 'none';
                 win.style.animation = 'none';
                 apply();
@@ -2247,82 +2370,123 @@
         }
         function fromMiniIsland() {
             // 先计算展开态目标尺寸与位置，避免在 minimized 48×48 状态下读取 offsetWidth 错误
-            const vw = window.innerWidth, vh = vvH();
-            const targetW = Math.min(pos.winWidth || 320, Math.max(220, vw * 0.9));
-            const targetH = Math.min(pos.winHeight || 520, Math.max(180, vh * 0.72));
-            let targetX = pos.winLeft;
-            let targetY = pos.winTop;
-            const inView = targetX != null
-                && targetX >= -targetW * 0.5 && targetX <= vw - targetW * 0.5
-                && targetY != null && targetY >= 0 && targetY <= vh - 40;
-            if (!inView) {
-                targetX = Math.max(24, vw - targetW - 24);
-                targetY = 80;
-            }
+            const g = computeFloatingGeometry();
             const apply = () => {
                 win.classList.remove('minimized', 'snapped', 'snap-left', 'snap-right', 'snap-top', 'snap-bottom');
-                win.style.width = targetW + 'px';
-                win.style.height = targetH + 'px';
-                win.style.left = targetX + 'px';
-                win.style.top = targetY + 'px';
+                win.style.width = g.w + 'px';
+                win.style.height = g.h + 'px';
+                win.style.left = g.x + 'px';
+                win.style.top = g.y + 'px';
                 win.style.right = 'auto';
                 win.style.bottom = 'auto';
+                win.style.transform = '';
             };
             morphTo(apply, 'restore');
         }
 
         // ---- 停靠态（DevTools 风格：左 / 底 / 右） ----
-        // 与 minimized/snapped 互斥。长按"-"按钮弹停靠菜单选择方向；单击"-"仍是缩为浮岛。
+        // 与 minimized/snapped 互斥。点击停靠切换按钮弹菜单选方向，或双击标题栏/文件项切换停靠。
         const dockSideMenu = document.getElementById('dock-side-menu');
         const contentArea = document.getElementById('content-area');
+        const mainContent = document.querySelector('.main-content');
+        const insetHost = mainContent || contentArea;
 
-        function dockTo(side) {
-            // 清掉浮岛态残留 class 与内联位置（停靠态由 CSS 接管定位）
+        function currentDockSide() {
+            if (pos.dockSide === 'left' || pos.dockSide === 'right' || pos.dockSide === 'bottom') return pos.dockSide;
+            if (win.classList.contains('docked-left')) return 'left';
+            if (win.classList.contains('docked-right')) return 'right';
+            if (win.classList.contains('docked-bottom')) return 'bottom';
+            return null;
+        }
+
+        function clampDockSize(side) {
+            const vw = vvW(), vh = vvH();
+            if (side === 'left' || side === 'right') {
+                const maxW = Math.max(120, Math.floor(vw * 0.6));
+                const minW = Math.min(180, maxW);
+                const desiredW = Number.isFinite(pos.dockW) && pos.dockW > 0 ? pos.dockW : 300;
+                const w = Math.round(Math.max(minW, Math.min(desiredW, maxW)));
+                win.style.setProperty('--dock-w', w + 'px');
+            } else if (side === 'bottom') {
+                const availH = Math.max(120, vh - headerH);
+                const maxH = Math.max(120, Math.min(Math.floor(vh * 0.7), availH));
+                const minH = Math.min(120, maxH);
+                const desiredH = Number.isFinite(pos.dockH) && pos.dockH > 0 ? pos.dockH : Math.min(320, Math.floor(vh * 0.45));
+                const h = Math.round(Math.max(minH, Math.min(desiredH, maxH)));
+                win.style.setProperty('--dock-h', h + 'px');
+            }
+        }
+
+        function dockTo(side, opts) {
+            opts = opts || {};
+            // 清掉浮岛态、动画态与残留内联定位/尺寸/transform（停靠态由 CSS 接管定位）
+            clearTransientClasses();
             win.classList.remove('minimized', 'snapped', 'snap-left', 'snap-right', 'snap-top', 'snap-bottom');
-            win.style.left = ''; win.style.top = ''; win.style.right = ''; win.style.bottom = ''; win.style.width = ''; win.style.height = '';
+            clearWindowInlineGeometry();
             win.classList.remove('docked-left', 'docked-right', 'docked-bottom');
             win.classList.add('docked', 'docked-' + side);
-            restoreDockSize();
+            clampDockSize(side);
             applyContentInset(side);
-            pos.dockSide = side;
-            savePos({ dockSide: side });
+
+            if (opts.autoFrom) {
+                persistPos({
+                    dockSide: side,
+                    dockAutoFrom: opts.autoFrom,
+                    landscapeDockSide: opts.autoFrom
+                });
+            } else if (opts.restoredAuto) {
+                persistPos({
+                    dockSide: side,
+                    dockAutoFrom: null,
+                    dockOrigin: 'landscape',
+                    landscapeDockSide: (side === 'left' || side === 'right') ? side : pos.landscapeDockSide
+                });
+            } else if (!opts.skipPersist) {
+                const patch = {
+                    dockSide: side,
+                    dockAutoFrom: null,
+                    dockOrigin: prefersBottomDock() ? 'portrait' : 'landscape'
+                };
+                if (side === 'left' || side === 'right') patch.landscapeDockSide = side;
+                persistPos(patch);
+            }
+
             hideDockMenu();
             // 显示标题栏切换按钮
             if (dockSwitchBtn) dockSwitchBtn.style.display = 'flex';
         }
         function undock(restoreX, restoreY) {
+            clearTransientClasses();
             win.classList.remove('docked', 'docked-left', 'docked-right', 'docked-bottom');
             clearContentInset();
-            pos.dockSide = null;
-            savePos({ dockSide: null });
+            persistPos({ dockSide: null, dockAutoFrom: null, dockOrigin: null });
             // 隐藏标题栏切换按钮
             if (dockSwitchBtn) dockSwitchBtn.style.display = 'none';
             hideDockMenu();
-            // 恢复到浮窗态：优先用拖拽撕下来的位置，否则回上次保存的窗口位置，再否则回 CSS 默认
-            if (restoreX != null) {
-                win.style.left = restoreX + 'px'; win.style.top = restoreY + 'px'; win.style.right = 'auto';
-                savePos({ winLeft: restoreX, winTop: restoreY });
-            } else if (pos.winLeft != null) {
-                win.style.left = pos.winLeft + 'px'; win.style.top = pos.winTop + 'px'; win.style.right = 'auto';
+            clearWindowInlineGeometry();
+            // 恢复到浮窗态并严格钳制到当前视口，避免从横屏停靠退出时跳出竖屏可视区
+            if (restoreX != null && restoreY != null) {
+                clampFloatingWindow({ preferX: restoreX, preferY: restoreY, persist: true });
             } else {
-                win.style.left = ''; win.style.top = ''; win.style.right = '';
+                clampFloatingWindow();
             }
         }
-        // 停靠时给内容区让位：左/右停靠留侧边 padding，底停靠留底部 padding。
-        // dock 窗口从 header 下方开始（top: var(--header-h)），不与 header 重叠，
-        // 因此只需给 content-area 让位，无需调整 header padding。
-        // 用 px 直接设，宽度跟着浮窗实际尺寸走（resize 后由 ResizeObserver 同步）。
+        // 停靠时给主内容区与底部阅读栏让位：CSS 变量挂到 .main-content，
+        // 同时作用于 #content-area 的 padding 与 #reading-bar 的 margin，防止停靠面板遮挡正文和分页/目录栏。
         function applyContentInset(side) {
-            if (!contentArea) return;
+            if (!insetHost) return;
             clearContentInset();
             const w = win.offsetWidth, h = win.offsetHeight;
-            if (side === 'left') contentArea.style.setProperty('--reading-left', (w + 12) + 'px');
-            if (side === 'right') contentArea.style.setProperty('--reading-right', (w + 12) + 'px');
-            if (side === 'bottom') contentArea.style.setProperty('--reading-bottom', (h + 12) + 'px');
+            if (side === 'left') insetHost.style.setProperty('--reading-left', w + 'px');
+            if (side === 'right') insetHost.style.setProperty('--reading-right', w + 'px');
+            if (side === 'bottom') insetHost.style.setProperty('--reading-bottom', h + 'px');
         }
         function clearContentInset() {
-            if (!contentArea) return;
-            ['--reading-left', '--reading-right', '--reading-bottom'].forEach(key => contentArea.style.removeProperty(key));
+            if (!insetHost) return;
+            ['--reading-left', '--reading-right', '--reading-bottom'].forEach(key => {
+                insetHost.style.removeProperty(key);
+                if (contentArea && contentArea !== insetHost) contentArea.style.removeProperty(key);
+            });
         }
 
         // ---- 停靠态拖边缘改宽/高 ----
@@ -2333,7 +2497,7 @@
         function startResize(e) {
             if (!win.classList.contains('docked')) return;
             if (e.target && e.target.closest && e.target.closest('button')) return; // 点按钮不调尺寸
-            const side = pos.dockSide;
+            const side = currentDockSide();
             const r = win.getBoundingClientRect();
             // 触屏用更宽的热区，桌面适度放宽
             const isTouch = e && e.pointerType === 'touch';
@@ -2350,17 +2514,21 @@
         win.addEventListener('mousedown', e => { startResize(e); }, true);
         document.addEventListener('mousemove', e => {
             if (!resizing) return;
-            const side = pos.dockSide;
+            const side = currentDockSide();
             if (resizeSide === 'ew') {
                 let delta;
                 if (side === 'left') delta = e.clientX - resizeStart;
                 else delta = resizeStart - e.clientX; // right: 左边线往左拖=变宽
-                const w = Math.max(180, Math.min(resizeStartSize + delta, window.innerWidth * 0.6));
+                const maxW = Math.max(120, Math.floor(vvW() * 0.6));
+                const minW = Math.min(180, maxW);
+                const w = Math.max(minW, Math.min(resizeStartSize + delta, maxW));
                 win.style.setProperty('--dock-w', w + 'px');
                 applyContentInset(side);
             } else if (resizeSide === 'ns') {
                 const delta = resizeStart - e.clientY; // 底停靠：上边线往上拖=变高
-                const h = Math.max(120, Math.min(resizeStartSize + delta, vvH() * 0.7));
+                const maxH = Math.max(120, Math.min(Math.floor(vvH() * 0.7), vvH() - headerH));
+                const minH = Math.min(120, maxH);
+                const h = Math.max(minH, Math.min(resizeStartSize + delta, maxH));
                 win.style.setProperty('--dock-h', h + 'px');
                 applyContentInset(side);
             }
@@ -2369,9 +2537,9 @@
             if (!resizing) return;
             resizing = false;
             // 持久化尺寸
-            const side = pos.dockSide;
-            if (side === 'left' || side === 'right') savePos({ dockW: win.offsetWidth });
-            else if (side === 'bottom') savePos({ dockH: win.offsetHeight });
+            const side = currentDockSide();
+            if (side === 'left' || side === 'right') persistPos({ dockW: win.offsetWidth });
+            else if (side === 'bottom') persistPos({ dockH: win.offsetHeight });
         });
         // 触屏 resize：只认直接落在窗口本体上的触摸（边缘 ::after 热区/边框，
         // 伪元素命中会报告宿主元素）。落在标题栏/文件树等内容子元素上的触摸
@@ -2396,17 +2564,11 @@
         document.addEventListener('touchend', () => {
             if (!resizing) return;
             resizing = false;
-            const side = pos.dockSide;
-            if (side === 'left' || side === 'right') savePos({ dockW: win.offsetWidth });
-            else if (side === 'bottom') savePos({ dockH: win.offsetHeight });
+            const side = currentDockSide();
+            if (side === 'left' || side === 'right') persistPos({ dockW: win.offsetWidth });
+            else if (side === 'bottom') persistPos({ dockH: win.offsetHeight });
         });
         document.addEventListener('touchcancel', () => { resizing = false; });
-
-        // 恢复保存的停靠尺寸
-        function restoreDockSize() {
-            if (pos.dockW != null) win.style.setProperty('--dock-w', pos.dockW + 'px');
-            if (pos.dockH != null) win.style.setProperty('--dock-h', pos.dockH + 'px');
-        }
 
         // ---- 停靠态拖拽标题栏 → 撕下来变回浮窗 ----
         // 单独处理，capture 阶段拦截，避免与 makeDraggable（bubble 阶段）冲突。
@@ -2428,14 +2590,19 @@
             if (!dockTearing) return;
             if (!tearFired) {
                 if (Math.abs(clientX - tearStartX) <= 4 && Math.abs(clientY - tearStartY) <= 4) return;
-                // 首次有效移动：退出停靠，浮窗跳到鼠标下跟手
+                // 首次有效移动：退出停靠，浮窗跳到鼠标下跟手（若从全宽底停靠撕下，把抓点收进浮窗宽内）
+                const targetW = computeFloatingGeometry().w;
+                if (tearOX > targetW - 40) tearOX = Math.max(16, Math.round(targetW / 2));
                 undock(clientX - tearOX, clientY - tearOY);
                 win.classList.add('dragging');
                 tearFired = true;
                 tearMoved = true;
             }
-            win.style.left = (clientX - tearOX) + 'px';
-            win.style.top = (clientY - tearOY) + 'px';
+            const vw = vvW(), vh = vvH();
+            const nx = Math.max(0, Math.min(clientX - tearOX, Math.max(0, vw - win.offsetWidth)));
+            const ny = Math.max(0, Math.min(clientY - tearOY, Math.max(0, vh - win.offsetHeight)));
+            win.style.left = Math.round(nx) + 'px';
+            win.style.top = Math.round(ny) + 'px';
             win.style.right = 'auto'; win.style.bottom = 'auto';
         }
         function endTear() {
@@ -2443,7 +2610,10 @@
             dockTearing = false;
             win.classList.remove('dragging');
             // 撕下后的落点才是最终位置：undock 时存的是起手点，这里补存终态
-            if (tearFired) savePos({ winLeft: parseFloat(win.style.left), winTop: parseFloat(win.style.top) });
+            if (tearFired) {
+                const l = parseFloat(win.style.left), t = parseFloat(win.style.top);
+                if (Number.isFinite(l) && Number.isFinite(t)) persistPos({ winLeft: l, winTop: t });
+            }
         }
         titlebar.addEventListener('mousedown', e => {
             if (e.target.closest('button')) return;       // 点按钮（如"-"）不撕
@@ -2463,10 +2633,10 @@
         }, { passive: false });
         document.addEventListener('touchend', endTear);
         // 停靠态下宽度/高度变化时同步让位（用户拖边缘改尺寸）
-        if (window.ResizeObserver && contentArea) {
+        if (window.ResizeObserver && insetHost) {
             const dro = new ResizeObserver(() => {
                 if (win.classList.contains('docked')) {
-                    const side = pos.dockSide;
+                    const side = currentDockSide();
                     if (side) applyContentInset(side);
                 }
             });
@@ -2480,10 +2650,13 @@
             const r = (anchorEl || minimize).getBoundingClientRect();
             dockSideMenu.style.display = 'flex';
             const mw = dockSideMenu.offsetWidth;
+            const mh = dockSideMenu.offsetHeight;
             let left = r.left + r.width / 2 - mw / 2;
-            left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
-            dockSideMenu.style.left = left + 'px';
-            dockSideMenu.style.top = (r.bottom + 6) + 'px';
+            left = Math.max(8, Math.min(left, Math.max(8, vvW() - mw - 8)));
+            let top = r.bottom + 6;
+            if (top + mh > vvH() - 8) top = Math.max(8, r.top - mh - 6);
+            dockSideMenu.style.left = Math.round(left) + 'px';
+            dockSideMenu.style.top = Math.round(top) + 'px';
         }
         function hideDockMenu() {
             if (dockSideMenu) dockSideMenu.style.display = 'none';
@@ -2510,7 +2683,12 @@
             });
         }
 
-        // ---- 双击标题栏 → 停靠（竖屏底部 / 横屏左侧）；停靠态双击 → 退出停靠 ----
+        function defaultDockSideForViewport() {
+            if (prefersBottomDock()) return 'bottom';
+            return (pos.landscapeDockSide === 'left' || pos.landscapeDockSide === 'right') ? pos.landscapeDockSide : 'left';
+        }
+
+        // ---- 双击标题栏 → 停靠（竖屏底部 / 横屏记住侧或左侧）；停靠态双击 → 退出停靠 ----
         // 单击标题栏仍走 makeDraggable 的拖拽逻辑（不冲突：dblclick 是独立事件）。
         let lastTitleClick = 0;
         titlebar.addEventListener('click', e => {
@@ -2525,7 +2703,7 @@
                 e.stopPropagation();
                 lastTitleClick = 0;
                 if (win.classList.contains('docked')) undock();
-                else dockTo(isPortrait() ? 'bottom' : 'left');
+                else dockTo(defaultDockSideForViewport());
             } else {
                 lastTitleClick = now;
             }
@@ -2543,43 +2721,84 @@
         });
 
         // 双击文件项：自动 dock 文件树让出内容区。
-        // 竖屏（高度 > 宽度，如手机）默认 dock 到底部；横屏默认 dock 到左侧。
+        // 竖屏/窄屏默认 dock 到底部；横屏恢复上次侧栏方向或默认左侧。
         // 已 docked 时双击改为 undock（与标题栏双击行为一致）。
         // 用事件委托：文件树内容会随刷新重渲染，委托到容器避免每次 rebind。
         const treeContent = document.querySelector('.floating-tree-content');
-        // 检测瘦长屏幕（手机竖屏）：高度 > 宽度。
-        // iOS Safari 上 innerWidth/innerHeight 虽受工具栏影响数值变化，
-        // 但宽高关系对方向判断是准的，最简单可靠。
-        function isPortrait() {
-            return window.innerHeight > window.innerWidth;
-        }
         function handleFileDblDock() {
             if (win.classList.contains('docked')) {
                 undock();
                 return;
             }
-            dockTo(isPortrait() ? 'bottom' : 'left');
+            dockTo(defaultDockSideForViewport());
         }
-        // 横竖屏切换：若浮岛位置越界，重新放到右下角可见区
-        function onOrientForMinimized() {
-            if (!win.classList.contains('minimized')) return;
-            if (pos.dockLeft == null) return;
-            const w = 56, h = 56;
-            if (pos.dockLeft > window.innerWidth - w || pos.dockTop > vvH() - h ||
-                pos.dockLeft < 0 || pos.dockTop < 0) {
-                pos.dockLeft = window.innerWidth - 56;
-                pos.dockTop = vvH() - 56;
-                pos.dockSnap = null;
-                applyDockPos(pos.dockLeft, pos.dockTop, pos.dockSnap);
-                savePos({ dockLeft: pos.dockLeft, dockTop: pos.dockTop, dockSnap: null });
+
+        // ---- 横竖屏旋转与视口尺寸变化统一收敛 ----
+        // 覆盖全部三种形态（迷你浮岛 / 停靠分栏 / 展开浮窗），并在跨横竖屏或窄屏阈值时
+        // 自动重排停靠方向，同时清理残留内联定位/尺寸/transform，防止列表移出可视区。
+        let lastPreferBottom = prefersBottomDock();
+        let orientTimers = [];
+        function reconcileViewportLayout(isInit) {
+            syncHeaderH();
+            if (!isInit) hideDockMenu();
+            const wantBottom = prefersBottomDock();
+            const modeChanged = isInit || wantBottom !== lastPreferBottom;
+            lastPreferBottom = wantBottom;
+
+            if (win.classList.contains('minimized')) {
+                clampMinimizedIsland();
+            } else if (win.classList.contains('docked')) {
+                const side = currentDockSide() || (wantBottom ? 'bottom' : 'left');
+                if (modeChanged && wantBottom && (side === 'left' || side === 'right')) {
+                    dockTo('bottom', { autoFrom: side });
+                } else if (modeChanged && !wantBottom && side === 'bottom') {
+                    if (pos.dockAutoFrom === 'left' || pos.dockAutoFrom === 'right') {
+                        dockTo(pos.dockAutoFrom, { restoredAuto: true });
+                    } else if (pos.dockOrigin === 'portrait') {
+                        dockTo(defaultDockSideForViewport(), { restoredAuto: true });
+                    } else {
+                        clearTransientClasses();
+                        clearWindowInlineGeometry();
+                        clampDockSize('bottom');
+                        applyContentInset('bottom');
+                    }
+                } else {
+                    clearTransientClasses();
+                    clearWindowInlineGeometry();
+                    clampDockSize(side);
+                    applyContentInset(side);
+                }
+            } else {
+                clearTransientClasses();
+                clampFloatingWindow();
             }
+
+            if (bubble && bubble.style.display !== 'none') positionBubble();
         }
-        window.addEventListener('orientationchange', () => setTimeout(onOrientForMinimized, 200));
-        window.addEventListener('resize', onOrientForMinimized);
-        // 移动 Chrome 地址栏显隐会改变可见视口高度（innerHeight 不变），
-        // 监听 visualViewport.resize 把浮岛重新钳制回可见区，避免被地址栏挡住。
+        function onViewportResize() {
+            reconcileViewportLayout(false);
+            requestAnimationFrame(() => {
+                syncHeaderH();
+                if (win.classList.contains('docked')) {
+                    const side = currentDockSide();
+                    if (side) applyContentInset(side);
+                }
+            });
+        }
+        function onOrientationChange() {
+            orientTimers.forEach(clearTimeout);
+            orientTimers = [];
+            onViewportResize();
+            orientTimers.push(setTimeout(onViewportResize, 150));
+            orientTimers.push(setTimeout(onViewportResize, 350));
+        }
+        window.addEventListener('orientationchange', onOrientationChange);
+        window.addEventListener('resize', onViewportResize);
         if (window.visualViewport) {
-            window.visualViewport.addEventListener('resize', onOrientForMinimized);
+            window.visualViewport.addEventListener('resize', onViewportResize);
+        }
+        if (window.screen && window.screen.orientation && window.screen.orientation.addEventListener) {
+            window.screen.orientation.addEventListener('change', onOrientationChange);
         }
         if (treeContent) {
             // 统一用 click 事件做双击检测：iOS Safari 的 click 可靠触发，
@@ -2626,7 +2845,10 @@
 
         // 应用浮岛位置 + 吸附态 class（位置用 left/top，缩放靠 .snapped 的 transform）
         function applyDockPos(x, y, snap) {
-            win.style.left = x + 'px'; win.style.top = y + 'px';
+            win.style.left = Math.round(x) + 'px';
+            win.style.top = Math.round(y) + 'px';
+            win.style.right = 'auto';
+            win.style.bottom = 'auto';
             win.classList.toggle('snapped', !!snap);
             win.classList.remove('snap-left', 'snap-right', 'snap-top', 'snap-bottom');
             if (snap) win.classList.add('snap-' + snap);
@@ -2644,6 +2866,7 @@
             onMove: (x, y, edge, dist) => {
                 // 纯跟手，不预览吸附态（松手才吸附）
                 win.style.left = x + 'px'; win.style.top = y + 'px';
+                win.style.right = 'auto'; win.style.bottom = 'auto';
             },
             onEnd: (moved, x, y, edge, dist) => {
                 if (!moved) return; // 纯点击交给 click 处理
@@ -2653,7 +2876,7 @@
                     // 半隐入：把逻辑 48 的中心压到边线（scale 0.75 围绕中心，视觉 36 即半隐入）
                     const s = DOCK_SIZE;
                     if (snapped === 'left') fx = -s / 2;
-                    if (snapped === 'right') fx = window.innerWidth - s / 2;
+                    if (snapped === 'right') fx = vvW() - s / 2;
                     if (snapped === 'top') fy = -s / 2;
                     if (snapped === 'bottom') fy = vvH() - s / 2;
                 }
@@ -2663,12 +2886,12 @@
                     'left 0.26s ' + EASE_SNAP + ', top 0.26s ' + EASE_SNAP
                     + ', transform 0.26s ' + EASE_SNAP + ', box-shadow 0.28s ' + EASE
                     + ', border-radius 0.28s ' + EASE + ', background 0.28s ' + EASE;
-                win.style.left = fx + 'px'; win.style.top = fy + 'px';
+                win.style.left = Math.round(fx) + 'px'; win.style.top = Math.round(fy) + 'px';
+                win.style.right = 'auto'; win.style.bottom = 'auto';
                 win.classList.toggle('snapped', !!snapped);
                 win.classList.remove('snap-left', 'snap-right', 'snap-top', 'snap-bottom');
                 if (snapped) win.classList.add('snap-' + snapped);
-                pos.dockLeft = fx; pos.dockTop = fy; pos.dockSnap = snapped;
-                savePos({ dockLeft: fx, dockTop: fy, dockSnap: snapped });
+                persistPos({ dockLeft: Math.round(fx), dockTop: Math.round(fy), dockSnap: snapped });
                 // 过渡结束后清掉行内 transition，恢复 CSS 默认（hover 等不受干扰）
                 const clear = () => { win.style.transition = ''; win.removeEventListener('transitionend', clear); };
                 win.addEventListener('transitionend', clear);
@@ -2702,11 +2925,12 @@
         function positionBubble() {
             if (!bubble) return;
             const r = win.getBoundingClientRect();
+            const vw = vvW();
             // 浮岛在右侧时气泡放左；贴左边缘时放右，避免溢出视口
-            const onRight = r.left > window.innerWidth / 2;
+            const onRight = r.left > vw / 2;
             bubble.style.top = (r.top + r.height / 2) + 'px';
             if (onRight) {
-                bubble.style.right = (window.innerWidth - r.left + 10) + 'px';
+                bubble.style.right = (vw - r.left + 10) + 'px';
                 bubble.style.left = 'auto';
                 bubble.classList.remove('point-left');
                 bubble.classList.add('point-right');
@@ -2724,18 +2948,12 @@
         win.classList.add('show');
         if (startExpanded) {
             // 已有偏好：直接展开，不弹气泡
-            // 恢复上次停靠态（若存在）：展开偏好优先于停靠，但二者可共存——停靠本身也是展开
-            if (pos.dockSide) {
-                win.classList.remove('minimized', 'snapped', 'snap-left', 'snap-right', 'snap-top', 'snap-bottom');
-                // 清除内联尺寸：docked 态宽度由 CSS var(--dock-w/--dock-h) 控制，
-                // 内联 width/height 会覆盖 CSS class 导致 resize 设置 --dock-w 无效
-                win.style.left = ''; win.style.top = ''; win.style.right = ''; win.style.bottom = '';
-                win.style.width = ''; win.style.height = '';
-                win.classList.add('docked', 'docked-' + pos.dockSide);
-                restoreDockSize();
-                applyContentInset(pos.dockSide);
-                if (dockSwitchBtn) dockSwitchBtn.style.display = 'flex';
+            // 恢复上次停靠态（若存在），随后按当前视口尺寸/方向做一次统一收敛，
+            // 防止横屏保存的右停靠或浮窗坐标在竖屏/窄屏重新打开时越界消失。
+            if (pos.dockSide === 'left' || pos.dockSide === 'right' || pos.dockSide === 'bottom') {
+                dockTo(pos.dockSide, { skipPersist: true });
             }
+            reconcileViewportLayout(true);
         } else {
             // 默认缩为迷你浮岛（跳过 FLIP，避免与入场动画冲突）
             toMiniIsland(true);
@@ -2754,8 +2972,6 @@
         if (bubbleClose) {
             bubbleClose.addEventListener('click', e => { e.stopPropagation(); hideBubble(true); });
         }
-        // 窗口尺寸变化时重新对齐气泡位置
-        window.addEventListener('resize', () => { if (bubble && bubble.style.display !== 'none') positionBubble(); });
     }
 
     // ---------- 标题栏滚动自动隐藏（知乎同款：下滑藏、上滑显、贴顶常显） ----------

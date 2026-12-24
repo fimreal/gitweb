@@ -375,11 +375,14 @@ body {
     flex: 1;
     overflow: auto;
     padding: 24px;
-    padding-left: calc(24px + var(--reading-left, 0px));
-    padding-right: calc(24px + var(--reading-right, 0px));
+    padding-left: calc(24px + max(var(--reading-left, 0px), env(safe-area-inset-left, 0px)));
+    padding-right: calc(24px + max(var(--reading-right, 0px), env(safe-area-inset-right, 0px)));
     padding-top: calc(var(--header-h, 56px) + 16px);
     padding-bottom: calc(24px + var(--reading-bottom, 0px) + env(safe-area-inset-bottom, 0px));
     -webkit-overflow-scrolling: touch;
+}
+.content-area:has(+ .reading-bar:not(:empty)) {
+    padding-bottom: 24px;
 }
 
 .welcome {
@@ -416,9 +419,10 @@ body {
     right: 24px;
     width: 320px;
     max-width: 90vw;
+    max-width: min(90vw, calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
     height: 520px;
     max-height: 72vh;
-    max-height: 72dvh;
+    max-height: min(72dvh, calc(100dvh - 16px - env(safe-area-inset-bottom, 0px)));
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
@@ -428,8 +432,8 @@ body {
     z-index: 1001;
     overflow: hidden;
     resize: both;
-    min-width: 220px;
-    min-height: 180px;
+    min-width: min(220px, calc(100vw - 16px));
+    min-height: min(180px, calc(100dvh - 16px));
     /* 基础态只过渡合成器友好属性。width/height/left/top 的真实过渡由 .morphing
        按需启用（最小化/还原动画）：常驻几何过渡会让原生 resize 句柄和停靠态
        边缘拖拽跟手滞后，松手后宽度还继续"自己爬"，且 mouseup 时 offsetWidth
@@ -846,10 +850,12 @@ body {
    top+bottom 同时设值的 fixed 元素会高度跳动、滚动时位置错乱。 */
 .floating-tree-window.docked-left {
     top: var(--header-h, 52px) !important; bottom: auto !important; left: 0 !important; right: auto !important;
-    width: var(--dock-w, 300px); max-width: 60vw; min-width: 180px;
+    width: var(--dock-w, 300px); max-width: 60vw; min-width: min(180px, 60vw);
     height: calc(100vh - var(--header-h, 52px)) !important;
     height: calc(100dvh - var(--header-h, 52px)) !important;
     max-height: none;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-radius: 0;
     border-left: none;
     border-right: 1px solid var(--border);
@@ -857,10 +863,12 @@ body {
 /* 右停靠：贴右缘，从 header 下方到底部全高，左侧可拖拽调宽 */
 .floating-tree-window.docked-right {
     top: var(--header-h, 52px) !important; bottom: auto !important; right: 0 !important; left: auto !important;
-    width: var(--dock-w, 300px); max-width: 60vw; min-width: 180px;
+    width: var(--dock-w, 300px); max-width: 60vw; min-width: min(180px, 60vw);
     height: calc(100vh - var(--header-h, 52px)) !important;
     height: calc(100dvh - var(--header-h, 52px)) !important;
     max-height: none;
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-radius: 0;
     border-right: none;
     border-left: 1px solid var(--border);
@@ -877,7 +885,13 @@ body {
 .floating-tree-window.docked-bottom {
     left: 0 !important; right: 0 !important; bottom: 0 !important; top: auto !important;
     width: auto !important; max-width: none;
-    height: var(--dock-h, 320px); max-height: 70vh; max-height: 70dvh; min-height: 120px;
+    height: var(--dock-h, 320px);
+    max-height: min(70vh, calc(100vh - var(--header-h, 52px)));
+    max-height: min(70dvh, calc(100dvh - var(--header-h, 52px)));
+    min-height: min(120px, 50dvh);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-radius: 0;
     border-bottom: none;
     border-top: 1px solid var(--border);
