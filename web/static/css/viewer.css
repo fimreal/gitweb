@@ -344,6 +344,8 @@ body {
 .info-row.info-row-toggle dd {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 .visibility-toggle-inline {
     display: inline-flex;
@@ -384,6 +386,14 @@ body {
 .visibility-toggle-inline input:checked + .vt-switch .vt-thumb {
     transform: translateX(16px);
 }
+.visibility-toggle-inline input:indeterminate + .vt-switch {
+    background: var(--warn-soft);
+    box-shadow: inset 0 0 0 1px var(--warn-border);
+}
+.visibility-toggle-inline input:indeterminate + .vt-switch .vt-thumb {
+    transform: translateX(8px);
+    background: var(--warn);
+}
 .visibility-toggle-inline input:focus-visible + .vt-switch {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -395,6 +405,44 @@ body {
 }
 .visibility-toggle-inline:hover .vt-label {
     color: var(--fg);
+}
+.visibility-toggle-inline.is-unconfirmed .vt-label,
+.visibility-toggle-inline.is-unconfirmed:hover .vt-label {
+    color: var(--warn);
+    font-weight: 500;
+}
+.vt-retry-btn {
+    padding: 4px 12px;
+    border: 1px solid var(--warn-border);
+    border-radius: var(--r-sm);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 0.857rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.vt-retry-btn[hidden] {
+    display: none;
+}
+.vt-retry-btn:hover {
+    border-color: var(--warn);
+}
+.vt-retry-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.vt-retry-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+    .visibility-toggle-inline .vt-switch,
+    .visibility-toggle-inline .vt-thumb,
+    .visibility-toggle-inline .vt-label,
+    .vt-retry-btn {
+        transition: none;
+    }
 }
 
 .content-area {

@@ -211,10 +211,12 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	}
 }
 
-// TestViewerVisibilityQueueAndSettingsLayerContracts 守住 QEST-335 的前端回归契约：
+// TestViewerVisibilityQueueAndSettingsLayerContracts 守住 QEST-335 与 QEST-336 的前端回归契约：
 // 1. 可见性切换严格串行提交（队列保留最后一次选择），结束后按服务端确认值同步开关与文案；
-// 2. 设置或分支下拉菜单展开时标题栏提升到浮动文件树之上，防止误点文件行；
-// 3. 解除停靠注释使用准确描述，不保留「撕下来」「一碰就瞬间缩小」等含糊用语。
+// 2. 区分明确回滚与提交结果未知（网络中断/超时/网关异常）：结果未知时不丢弃队列、不按旧确认值跳过，
+//    仍无法确认时显示「状态未确认」并提供重试按钮，绝不误显为「隐藏」；
+// 3. 设置或分支下拉菜单展开时标题栏提升到浮动文件树之上，防止误点文件行；
+// 4. 解除停靠注释使用准确描述，不保留「撕下来」「一碰就瞬间缩小」等含糊用语。
 func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 	tpl, err := web.Templates.ReadFile("templates/viewer.html")
 	if err != nil {
@@ -226,14 +228,24 @@ func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 		"header.classList.toggle('menu-open', settingsOpen || branchOpen);",
 		"let hiddenSaving = false;",
 		"let pendingHidden = null;",
+		"hiddenConfirmed: true,",
+		"function isDefiniteRollbackStatus(status)",
+		"function syncVisibilityUI()",
 		"async function flushHiddenUpdates()",
 		"while (pendingHidden !== null)",
+		"if (siteInfo.hiddenConfirmed && hidden === siteInfo.hidden)",
 		"siteInfo.hidden = typeof data.hidden === 'boolean' ? data.hidden : hidden;",
+		"siteInfo.hiddenConfirmed = true;",
+		"siteInfo.hiddenConfirmed = false;",
+		"hiddenToggle.indeterminate = true;",
 		"hiddenToggle.checked = !siteInfo.hidden;",
+		`id="info-hidden-retry"`,
+		"状态未确认",
+		"Status unconfirmed",
 		"拖动距离超过阈值后解除停靠；未超过时恢复原位",
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("viewer.html 缺少 QEST-335 契约 %q", want)
+			t.Errorf("viewer.html 缺少 QEST-335/QEST-336 契约 %q", want)
 		}
 	}
 	for _, banned := range []string{
@@ -256,9 +268,13 @@ func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 		".viewer-header:has(.branch-menu.open)",
 		"z-index: 1010;",
 		"max-height: calc(100dvh - var(--header-h, 56px) - 16px);",
+		".visibility-toggle-inline input:indeterminate + .vt-switch",
+		".visibility-toggle-inline.is-unconfirmed .vt-label",
+		".vt-retry-btn {",
+		".vt-retry-btn:focus-visible {",
 	} {
 		if !strings.Contains(css, want) {
-			t.Errorf("viewer.css 缺少 QEST-335 契约 %q", want)
+			t.Errorf("viewer.css 缺少 QEST-335/QEST-336 契约 %q", want)
 		}
 	}
 }

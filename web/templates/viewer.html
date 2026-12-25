@@ -286,11 +286,12 @@
                 <div class="info-row info-row-toggle">
                     <dt data-en="Visibility" data-zh="可见性">可见性</dt>
                     <dd>
-                        <label class="visibility-toggle-inline">
+                        <label class="visibility-toggle-inline" id="info-hidden-wrap">
                             <input type="checkbox" id="info-hidden-toggle">
                             <span class="vt-switch"><span class="vt-thumb"></span></span>
                             <span class="vt-label" id="info-hidden-label"></span>
                         </label>
+                        <button type="button" class="vt-retry-btn" id="info-hidden-retry" hidden data-en="Retry" data-zh="重试">重试</button>
                     </dd>
                 </div>
             </dl>
@@ -780,13 +781,28 @@
         hasPresetAuth: {{ if .HasPresetAuth }}true{{ else }}false{{ end }},
         createdAt: '{{ .CreatedAt }}',
         views: {{ .Views }},
-        hidden: {{ if .Hidden }}true{{ else }}false{{ end }}
+        hidden: {{ if .Hidden }}true{{ else }}false{{ end }},
+        hiddenConfirmed: true,
+        desiredHidden: {{ if .Hidden }}true{{ else }}false{{ end }}
     };
 
     function updateInfoHiddenLabel() {
         const hiddenToggle = document.getElementById('info-hidden-toggle');
         const hiddenLabel = document.getElementById('info-hidden-label');
+        const hiddenWrap = document.getElementById('info-hidden-wrap');
+        const retryBtn = document.getElementById('info-hidden-retry');
         if (!hiddenLabel) return;
+        const saving = Boolean(hiddenToggle && hiddenToggle.getAttribute('aria-busy') === 'true');
+        const unconfirmed = !siteInfo.hiddenConfirmed;
+        if (hiddenWrap) hiddenWrap.classList.toggle('is-unconfirmed', unconfirmed);
+        if (retryBtn) {
+            retryBtn.hidden = !unconfirmed;
+            retryBtn.disabled = saving;
+        }
+        if (unconfirmed) {
+            hiddenLabel.textContent = currentLang === 'zh' ? '状态未确认' : 'Status unconfirmed';
+            return;
+        }
         const isPublic = hiddenToggle ? hiddenToggle.checked : !siteInfo.hidden;
         const publicText = currentLang === 'zh' ? '公开（出现在站点列表）' : 'Public (listed in sites)';
         const hiddenText = currentLang === 'zh' ? '隐藏（仅直链访问）' : 'Hidden (link only)';
@@ -797,6 +813,7 @@
         const btn = document.getElementById('site-info-btn');
         if (!btn) return;
         const hiddenToggle = document.getElementById('info-hidden-toggle');
+        const retryBtn = document.getElementById('info-hidden-retry');
 
         function setSafeGitUrl(value) {
             const container = document.getElementById('info-giturl');
@@ -817,6 +834,30 @@
             }
         }
 
+        function isDefiniteRollbackStatus(status) {
+            // 4xx（408 超时除外）与 500 由服务端明确拒绝或回滚，服务端状态未改；
+            // 网络中断及 408/502/503/504 无法确认请求是否已在服务端落盘。
+            if (status === 408 || status === 502 || status === 503 || status === 504) {
+                return false;
+            }
+            return status >= 400 && status < 600;
+        }
+
+        function syncVisibilityUI() {
+            if (!hiddenToggle) return;
+            if (!siteInfo.hiddenConfirmed) {
+                // 提交结果未知：进入 indeterminate 未确认态，绝不误显为“隐藏”
+                hiddenToggle.checked = true;
+                hiddenToggle.indeterminate = true;
+                hiddenToggle.setAttribute('data-visibility-state', 'unconfirmed');
+            } else {
+                hiddenToggle.indeterminate = false;
+                hiddenToggle.checked = !siteInfo.hidden;
+                hiddenToggle.setAttribute('data-visibility-state', siteInfo.hidden ? 'hidden' : 'public');
+            }
+            updateInfoHiddenLabel();
+        }
+
         let hiddenSaving = false;
         let pendingHidden = null;
 
@@ -824,28 +865,74 @@
             if (hiddenSaving || !hiddenToggle) return;
             hiddenSaving = true;
             hiddenToggle.setAttribute('aria-busy', 'true');
+            updateInfoHiddenLabel();
             let anySaved = false;
             let lastError = null;
+            let retriedTarget = null;
             try {
                 while (pendingHidden !== null) {
                     const hidden = pendingHidden;
                     pendingHidden = null;
-                    if (hidden === siteInfo.hidden) continue;
-                    const resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ hidden })
-                    });
+                    if (siteInfo.hiddenConfirmed && hidden === siteInfo.hidden) {
+                        lastError = null;
+                        continue;
+                    }
+                    let resp;
+                    try {
+                        resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ hidden })
+                        });
+                    } catch (err) {
+                        // 网络异常/响应中断：请求可能已在服务端落盘，标记结果未知，保留并重发最后一次选择
+                        siteInfo.hiddenConfirmed = false;
+                        lastError = err;
+                        updateInfoHiddenLabel();
+                        if (pendingHidden !== null) {
+                            retriedTarget = null;
+                            continue;
+                        }
+                        if (retriedTarget !== hidden) {
+                            retriedTarget = hidden;
+                            pendingHidden = hidden;
+                            continue;
+                        }
+                        break;
+                    }
                     const data = await resp.json().catch(() => ({}));
                     if (!resp.ok) {
-                        throw new Error(data.error || 'HTTP ' + resp.status);
+                        const err = new Error(data.error || 'HTTP ' + resp.status);
+                        lastError = err;
+                        if (!isDefiniteRollbackStatus(resp.status)) {
+                            siteInfo.hiddenConfirmed = false;
+                            updateInfoHiddenLabel();
+                            if (pendingHidden !== null) {
+                                retriedTarget = null;
+                                continue;
+                            }
+                            if (retriedTarget !== hidden) {
+                                retriedTarget = hidden;
+                                pendingHidden = hidden;
+                                continue;
+                            }
+                            break;
+                        }
+                        if (pendingHidden !== null) {
+                            retriedTarget = null;
+                            continue;
+                        }
+                        if (siteInfo.hiddenConfirmed) {
+                            siteInfo.desiredHidden = siteInfo.hidden;
+                        }
+                        break;
                     }
                     siteInfo.hidden = typeof data.hidden === 'boolean' ? data.hidden : hidden;
+                    siteInfo.hiddenConfirmed = true;
+                    retriedTarget = null;
                     anySaved = true;
+                    lastError = null;
                 }
-            } catch (err) {
-                pendingHidden = null;
-                lastError = err;
             } finally {
                 hiddenSaving = false;
                 hiddenToggle.removeAttribute('aria-busy');
@@ -854,9 +941,13 @@
                 flushHiddenUpdates();
                 return;
             }
-            hiddenToggle.checked = !siteInfo.hidden;
-            updateInfoHiddenLabel();
-            if (lastError) {
+            syncVisibilityUI();
+            if (!siteInfo.hiddenConfirmed) {
+                const reason = lastError ? lastError.message : (currentLang === 'zh' ? '网络异常' : 'Network error');
+                toast.error(currentLang === 'zh'
+                    ? '可见性状态未确认（' + reason + '），请重试'
+                    : 'Visibility status unconfirmed (' + reason + '). Please retry');
+            } else if (lastError) {
                 toast.error(currentLang === 'zh' ? '更新失败: ' + lastError.message : 'Failed: ' + lastError.message);
             } else if (anySaved) {
                 toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
@@ -885,8 +976,13 @@
             document.getElementById('info-created').textContent = siteInfo.createdAt || '—';
             document.getElementById('info-views').textContent = siteInfo.views;
             if (hiddenToggle) {
-                hiddenToggle.checked = pendingHidden !== null ? !pendingHidden : !siteInfo.hidden;
-                updateInfoHiddenLabel();
+                if (hiddenSaving) {
+                    hiddenToggle.indeterminate = !siteInfo.hiddenConfirmed;
+                    hiddenToggle.checked = siteInfo.hiddenConfirmed ? !siteInfo.desiredHidden : true;
+                    updateInfoHiddenLabel();
+                } else {
+                    syncVisibilityUI();
+                }
             }
             document.getElementById('info-modal').style.display = 'flex';
             closeSettings();
@@ -894,9 +990,18 @@
 
         if (hiddenToggle) {
             hiddenToggle.addEventListener('change', () => {
+                hiddenToggle.indeterminate = false;
                 const hidden = !hiddenToggle.checked;
+                siteInfo.desiredHidden = hidden;
                 updateInfoHiddenLabel();
                 pendingHidden = hidden;
+                flushHiddenUpdates();
+            });
+        }
+
+        if (retryBtn) {
+            retryBtn.addEventListener('click', () => {
+                pendingHidden = siteInfo.desiredHidden;
                 flushHiddenUpdates();
             });
         }
