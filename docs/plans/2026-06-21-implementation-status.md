@@ -11,7 +11,7 @@
 - viewer 是前端入口，文本/代码/CSV 由服务端返回渲染结果或分页 JSON，HTML 由 viewer 以 sandbox iframe 承载，图片与二进制透传。
 - 扩展名可渲染判定统一由 `render.Kind`/`render.IsRenderable` 提供，文件树过滤复用同一判定。
 - state 文件持久化站点路由数据与浏览数，不保存凭据；浏览数防抖落盘、启动探针校验可写性、退出前最终 flush。
-- 文件获取修复与状态码分类以 QEST-275（PR #13，merge commit `d57c203`）后的实现为准。
+- 文件获取修复与状态码分类以 QEST-275（PR #13，merge commit `b426346`）及后续 main（`d57c203`）的实现为准。
 
 ## 历史记录入口
 
