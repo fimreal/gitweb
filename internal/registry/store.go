@@ -42,8 +42,8 @@ func newFileStore(path string) *fileStore {
 }
 
 // Probe 验证 state 文件所在目录确实可写：用与 Save 完全相同的路径建一个临时文件再删掉。
-// 必须在启动时调用一次。不可写是配置错误而不是偶发 IO 错：Save 失败只记日志（见 Register），
-// 少了这道探针，进程会以「注册站点全部成功、却一个都存不下来」的状态一直跑。
+// 必须在启动时调用一次。不可写是配置错误而不是偶发 IO 错：
+// 少了这道探针，进程会以「目录不可写、每次变更落盘都报错」的状态启动。
 func (f *fileStore) Probe() error {
 	tmp, err := os.CreateTemp(filepath.Dir(f.path), ".gitweb.state.*.tmp")
 	if err != nil {

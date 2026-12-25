@@ -476,3 +476,113 @@ func TestListPublicPageOrderFilterAndBounds(t *testing.T) {
 		t.Fatalf("hidden site matched query: total %d", total)
 	}
 }
+
+type toggleFailStore struct {
+	Store
+	fail bool
+}
+
+func (s *toggleFailStore) Save(records []stateRecord) error {
+	if s.fail {
+		return errors.New("injected save failure")
+	}
+	return s.Store.Save(records)
+}
+
+func TestPersistFailureRollsBackAndPreservesDirtyViews(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	backing := newFileStore(path)
+	st := &toggleFailStore{Store: backing}
+
+	r := New()
+	r.store = st
+	if _, err := r.Register("https://github.com/o/a.git", "a", "main", "github", nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Accumulate a view update that has not yet been flushed, then simulate Save failures.
+	r.IncrementViews("a")
+	st.fail = true
+
+	// 1. SetHidden failure must roll back Hidden, return ErrPersistFailed, and retain dirty views.
+	if err := r.SetHidden("a", true); !errors.Is(err, ErrPersistFailed) {
+		t.Fatalf("SetHidden err = %v, want ErrPersistFailed", err)
+	}
+	if site, err := r.Get("a"); err != nil || site.Hidden {
+		t.Fatalf("after failed SetHidden: site=%+v err=%v, want Hidden=false", site, err)
+	}
+
+	// 2. Register failure must roll back the new site and return ErrPersistFailed.
+	if _, err := r.Register("https://github.com/o/b.git", "b", "main", "github", nil, false); !errors.Is(err, ErrPersistFailed) {
+		t.Fatalf("Register err = %v, want ErrPersistFailed", err)
+	}
+	if _, err := r.Get("b"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after failed Register: Get(b) err = %v, want ErrNotFound", err)
+	}
+
+	// 3. Remove failure must roll back the deletion and return ErrPersistFailed.
+	if err := r.Remove("a"); !errors.Is(err, ErrPersistFailed) {
+		t.Fatalf("Remove err = %v, want ErrPersistFailed", err)
+	}
+	if _, err := r.Get("a"); err != nil {
+		t.Fatalf("after failed Remove: Get(a) err = %v, want nil", err)
+	}
+
+	// 4. Flush failure must keep viewsDirty=true so a subsequent Flush retries and persists views.
+	r.Flush()
+	st.fail = false
+	r.Flush()
+
+	rows, err := backing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].PathID != "a" || rows[0].Views != 1 || rows[0].Hidden {
+		t.Fatalf("persisted rows after recovery flush = %+v, want [a views=1 hidden=false]", rows)
+	}
+}
+
+func TestReadSnapshotsIsolatedFromConcurrentWrites(t *testing.T) {
+	r := New()
+	if _, err := r.Register("https://github.com/o/demo.git", "demo", "main", "github",
+		&Auth{Type: "token", Token: "secret"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.Get("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := r.ListPublic()
+	page, total := r.ListPublicPage(0, 10, "")
+	if len(pub) != 1 || len(page) != 1 || total != 1 {
+		t.Fatalf("unexpected counts: pub=%d page=%d total=%d", len(pub), len(page), total)
+	}
+	if pub[0].Auth != nil || page[0].Auth != nil {
+		t.Fatalf("public snapshots leaked Auth: pub=%+v page=%+v", pub[0].Auth, page[0].Auth)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			r.IncrementViews("demo")
+			_ = r.SetHidden("demo", i%2 == 0)
+		}
+	}()
+
+	// Reading fields on previously returned snapshots concurrently with writes must be race-free
+	// and retain the original snapshot values.
+	for i := 0; i < 50; i++ {
+		if got.Views != 0 || got.Hidden {
+			t.Errorf("Get snapshot mutated: views=%d hidden=%v", got.Views, got.Hidden)
+		}
+		if pub[0].Views != 0 || pub[0].Hidden {
+			t.Errorf("ListPublic snapshot mutated: views=%d hidden=%v", pub[0].Views, pub[0].Hidden)
+		}
+		if page[0].Views != 0 || page[0].Hidden {
+			t.Errorf("ListPublicPage snapshot mutated: views=%d hidden=%v", page[0].Views, page[0].Hidden)
+		}
+	}
+	<-done
+}

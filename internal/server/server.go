@@ -412,6 +412,10 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
+		if errors.Is(err, registry.ErrPersistFailed) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -479,7 +483,11 @@ func sitesQueryInt(raw string, fallback, minValue, maxValue int) (int, error) {
 func (s *Server) handleDeleteSite(c *gin.Context) {
 	pathID := c.Param("pathid")
 	if err := s.registry.Remove(pathID); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		if errors.Is(err, registry.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site state"})
 		return
 	}
 	s.cache.Invalidate(pathID + ":")
@@ -512,7 +520,7 @@ func (s *Server) handleSetHidden(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "site not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site visibility"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"hidden": req.Hidden})
