@@ -19,6 +19,7 @@ var (
 	ErrDuplicatePathID  = errors.New("pathid already exists")
 	ErrNotFound         = errors.New("site not found")
 	ErrSiteLimitReached = errors.New("site limit reached")
+	ErrPersistFailed    = errors.New("failed to persist state")
 )
 
 type Auth struct {
@@ -36,13 +37,14 @@ type Site struct {
 	Provider  string
 	CreatedAt time.Time
 	Views     int64 // 站点被打开（viewer 页面）的次数；内存累加，防抖落盘
-	Hidden    bool  // 仅创建时可设。true=不进公开 /api/sites 列表，直链 /{pathid}/ 仍可访问
+	Hidden    bool  // 创建时可指定，后续可通过 SetHidden 修改。true=不进公开 /api/sites 列表，直链 /{pathid}/ 仍可访问
 }
 
 type Registry struct {
+	persistMu  sync.Mutex // 串行化快照生成与落盘，避免旧快照覆盖更新后的状态；加锁顺序恒为 persistMu -> mu
 	mu         sync.RWMutex
 	sites      map[string]*Site
-	store      Store // nil = 纯内存（New() 默认）；非 nil 时 Register/Remove 原子落盘
+	store      Store // nil = 纯内存（New() 默认）；非 nil 时 Register/Remove/SetHidden 原子落盘
 	viewsDirty bool  // 浏览数有未落盘的累加；由 flush goroutine 定时写盘
 	stopCh     chan struct{}
 	maxSites   int // 站点记录总数上限（含隐藏站点）；<=0 视为使用默认值
@@ -92,6 +94,9 @@ func (r *Registry) EnablePersistence(path string) error {
 	if err != nil {
 		return err
 	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
 	r.mu.Lock()
 	for _, rec := range records {
 		// state 是首次注册时已校验过的可信数据，直接灌入 map，
@@ -132,20 +137,28 @@ func (r *Registry) viewsFlushLoop(interval time.Duration, stop <-chan struct{}) 
 }
 
 // Flush 立即把 dirty 的浏览数落盘（若 store 存在）。幂等。
+// 与 Register/Remove/SetHidden 共享 persistMu，串行化快照生成与写盘，
+// 防止旧浏览量快照覆盖期间已提交的注册、删除或隐藏状态变更。
 func (r *Registry) Flush() {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
 	r.mu.Lock()
 	dirty := r.viewsDirty
-	r.viewsDirty = false
 	store := r.store
-	var snap []stateRecord
-	if dirty && store != nil {
-		snap = r.snapshot()
+	if !dirty || store == nil {
+		r.mu.Unlock()
+		return
 	}
+	r.viewsDirty = false
+	snap := r.snapshot()
 	r.mu.Unlock()
-	if snap != nil {
-		if err := store.Save(snap); err != nil {
-			log.Printf("registry: failed to persist views: %v", err)
-		}
+
+	if err := store.Save(snap); err != nil {
+		r.mu.Lock()
+		r.viewsDirty = true
+		r.mu.Unlock()
+		log.Printf("registry: failed to persist views: %v", err)
 	}
 }
 
@@ -207,6 +220,9 @@ var reservedPrefixes = map[string]bool{
 }
 
 func (r *Registry) Register(gitURL, pathID, ref string, providerType string, auth *Auth, hidden bool) (*Site, error) {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -237,7 +253,7 @@ func (r *Registry) Register(gitURL, pathID, ref string, providerType string, aut
 		GitURL:    gitURL,
 		Ref:       ref,
 		Provider:  providerType,
-		Auth:      auth,
+		Auth:      cloneAuth(auth),
 		CreatedAt: time.Now(),
 		Hidden:    hidden,
 	}
@@ -246,14 +262,14 @@ func (r *Registry) Register(gitURL, pathID, ref string, providerType string, aut
 
 	if r.store != nil {
 		if err := r.store.Save(r.snapshot()); err != nil {
-			// map 已改：落盘失败只降级记录，不回滚也不返回错误——
-			// 否则调用方（handleRegisterSite）会报 400 但站点其实已注册，状态不一致。
-			// 下次成功 save 会追上。
+			delete(r.sites, pathID)
 			log.Printf("registry: failed to persist state: %v", err)
+			return nil, fmt.Errorf("%w: %w", ErrPersistFailed, err)
 		}
+		r.viewsDirty = false
 	}
 
-	return site, nil
+	return cloneSite(site, site.Auth), nil
 }
 
 // SetAuthOverlay 设置请求期凭据覆盖表（pathid → 凭据），nil 表示清空。
@@ -284,6 +300,27 @@ func cloneAuth(auth *Auth) *Auth {
 	return &cp
 }
 
+// clonePublicSite 复制站点的公开字段快照（不含 Auth），避免将内部可变 *Site
+// 暴露给锁外调用方引发数据竞争或意外修改。
+func clonePublicSite(s *Site) *Site {
+	return &Site{
+		PathID:    s.PathID,
+		GitURL:    s.GitURL,
+		Ref:       s.Ref,
+		Provider:  s.Provider,
+		CreatedAt: s.CreatedAt,
+		Views:     s.Views,
+		Hidden:    s.Hidden,
+	}
+}
+
+// cloneSite 复制站点字段并附加深复制后的 Auth。
+func cloneSite(s *Site, auth *Auth) *Site {
+	cp := clonePublicSite(s)
+	cp.Auth = cloneAuth(auth)
+	return cp
+}
+
 func (r *Registry) Get(pathID string) (*Site, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -292,20 +329,19 @@ func (r *Registry) Get(pathID string) (*Site, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
-	if site.Auth == nil {
+	auth := site.Auth
+	if auth == nil {
 		if overlay, ok := r.authOverlay[pathID]; ok {
 			// 返回副本：map 里的站点保持「注册时什么样就是什么样」，
 			// 否则 overlay 会变成一次隐式写状态，后续 Save 的语义也跟着含糊。
 			// Auth 也要复制：调用方改返回值里的 token 不得改到全局 overlay。
-			cp := *site
-			cp.Auth = cloneAuth(overlay)
-			return &cp, nil
+			auth = overlay
 		}
 	}
-	return site, nil
+	return cloneSite(site, auth), nil
 }
 
-// ListPublic 返回未标记为隐藏的站点，用于公开的 /api/sites 列表。
+// ListPublic 返回未标记为隐藏的站点独立快照，用于公开的 /api/sites 列表。
 // 隐藏站点仍可用 Get + 直链访问，只是不进公开列表。
 func (r *Registry) ListPublic() []*Site {
 	r.mu.RLock()
@@ -314,13 +350,13 @@ func (r *Registry) ListPublic() []*Site {
 	sites := make([]*Site, 0, len(r.sites))
 	for _, s := range r.sites {
 		if !s.Hidden {
-			sites = append(sites, s)
+			sites = append(sites, clonePublicSite(s))
 		}
 	}
 	return sites
 }
 
-// ListPublicPage 返回公开站点中按创建时间倒序（同时间按 pathid 升序）的一页，
+// ListPublicPage 返回公开站点中按创建时间倒序（同时间按 pathid 升序）的一页独立快照，
 // 以及匹配查询条件的公开站点总数。query 为空表示不筛选；匹配 pathid / git_url /
 // ref / provider（大小写不敏感）。隐藏站点在分页与计数前即被排除。
 func (r *Registry) ListPublicPage(offset, limit int, query string) ([]*Site, int) {
@@ -362,30 +398,45 @@ func (r *Registry) ListPublicPage(offset, limit int, query string) ([]*Site, int
 	if end > total {
 		end = total
 	}
-	return matched[offset:end], total
+	page := make([]*Site, end-offset)
+	for i, s := range matched[offset:end] {
+		page[i] = clonePublicSite(s)
+	}
+	return page, total
 }
 
 func (r *Registry) Remove(pathID string) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.sites[pathID]; !ok {
+	prev, ok := r.sites[pathID]
+	if !ok {
 		return ErrNotFound
 	}
 	delete(r.sites, pathID)
 
 	if r.store != nil {
 		if err := r.store.Save(r.snapshot()); err != nil {
+			r.sites[pathID] = prev
 			log.Printf("registry: failed to persist state: %v", err)
+			return fmt.Errorf("%w: %w", ErrPersistFailed, err)
 		}
+		r.viewsDirty = false
 	}
 
 	return nil
 }
 
 // SetHidden 切换站点的公开/隐藏状态。hidden=true 时站点不进入 /api/sites 列表，
-// 但直链 /{pathid}/ 仍可访问。变更后立即落盘。
+// 但直链 /{pathid}/ 仍可访问。变更后立即落盘；落盘失败时回滚内存状态并返回错误，
+// 同时保留尚未落盘的浏览量 dirty 标记以便后续重试。
 func (r *Registry) SetHidden(pathID string, hidden bool) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -393,12 +444,16 @@ func (r *Registry) SetHidden(pathID string, hidden bool) error {
 	if !ok {
 		return ErrNotFound
 	}
+	prev := site.Hidden
 	site.Hidden = hidden
 
 	if r.store != nil {
 		if err := r.store.Save(r.snapshot()); err != nil {
+			site.Hidden = prev
 			log.Printf("registry: failed to persist state: %v", err)
+			return fmt.Errorf("%w: %w", ErrPersistFailed, err)
 		}
+		r.viewsDirty = false
 	}
 
 	return nil

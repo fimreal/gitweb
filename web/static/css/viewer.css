@@ -50,6 +50,13 @@ body {
    transform 滑出后命中区域可能不刷新，会误挡下方内容/按钮；隐藏时本就不可见，
    pointer-events:none 既无副作用又规避这个 hit-test bug。 */
 .viewer-header.head-hidden { transform: translateY(-100%); pointer-events: none; }
+/* 设置或分支下拉菜单展开时，将标题栏层级提升至浮动文件树（1001）之上，
+   避免默认位置展开的文件树浮窗遮挡菜单项。 */
+.viewer-header.menu-open,
+.viewer-header:has(.settings-menu.open),
+.viewer-header:has(.branch-menu.open) {
+    z-index: 1010;
+}
 /* 滚动时加一道细分隔阴影，贴顶时去掉，过渡更自然 */
 .viewer-header.head-scrolled { box-shadow: var(--shadow-md); }
 @media (prefers-reduced-motion: reduce) {
@@ -256,6 +263,8 @@ body {
     top: calc(100% + 6px);
     right: 0;
     min-width: 210px;
+    max-height: calc(100dvh - var(--header-h, 56px) - 16px);
+    overflow-y: auto;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--r-md);

@@ -415,12 +415,20 @@
     }
 
     // ---------- 设置下拉菜单 ----------
+    function syncHeaderMenuLayer() {
+        const header = document.querySelector('.viewer-header');
+        if (!header) return;
+        const settingsOpen = !!document.querySelector('#settings-menu.open');
+        const branchOpen = !!document.querySelector('#branch-menu.open');
+        header.classList.toggle('menu-open', settingsOpen || branchOpen);
+    }
     function closeSettings() {
         const m = document.getElementById('settings-menu');
         const t = document.getElementById('settings-trigger');
         if (!m || !t) return;
         m.classList.remove('open');
         t.setAttribute('aria-expanded', 'false');
+        syncHeaderMenuLayer();
     }
     function toggleSettings(e) {
         e.stopPropagation();
@@ -431,6 +439,7 @@
         else {
             m.classList.add('open');
             t.setAttribute('aria-expanded', 'true');
+            syncHeaderMenuLayer();
         }
     }
     function initSettings() {
@@ -808,6 +817,52 @@
             }
         }
 
+        let hiddenSaving = false;
+        let pendingHidden = null;
+
+        async function flushHiddenUpdates() {
+            if (hiddenSaving || !hiddenToggle) return;
+            hiddenSaving = true;
+            hiddenToggle.setAttribute('aria-busy', 'true');
+            let anySaved = false;
+            let lastError = null;
+            try {
+                while (pendingHidden !== null) {
+                    const hidden = pendingHidden;
+                    pendingHidden = null;
+                    if (hidden === siteInfo.hidden) continue;
+                    const resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ hidden })
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok) {
+                        throw new Error(data.error || 'HTTP ' + resp.status);
+                    }
+                    siteInfo.hidden = typeof data.hidden === 'boolean' ? data.hidden : hidden;
+                    anySaved = true;
+                }
+            } catch (err) {
+                pendingHidden = null;
+                lastError = err;
+            } finally {
+                hiddenSaving = false;
+                hiddenToggle.removeAttribute('aria-busy');
+            }
+            if (pendingHidden !== null) {
+                flushHiddenUpdates();
+                return;
+            }
+            hiddenToggle.checked = !siteInfo.hidden;
+            updateInfoHiddenLabel();
+            if (lastError) {
+                toast.error(currentLang === 'zh' ? '更新失败: ' + lastError.message : 'Failed: ' + lastError.message);
+            } else if (anySaved) {
+                toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
+            }
+        }
+
         btn.addEventListener('click', () => {
             setSafeGitUrl(siteInfo.gitUrl);
             document.getElementById('info-provider').textContent = siteInfo.provider || '—';
@@ -830,7 +885,7 @@
             document.getElementById('info-created').textContent = siteInfo.createdAt || '—';
             document.getElementById('info-views').textContent = siteInfo.views;
             if (hiddenToggle) {
-                hiddenToggle.checked = !siteInfo.hidden;
+                hiddenToggle.checked = pendingHidden !== null ? !pendingHidden : !siteInfo.hidden;
                 updateInfoHiddenLabel();
             }
             document.getElementById('info-modal').style.display = 'flex';
@@ -838,26 +893,11 @@
         });
 
         if (hiddenToggle) {
-            hiddenToggle.addEventListener('change', async () => {
+            hiddenToggle.addEventListener('change', () => {
                 const hidden = !hiddenToggle.checked;
                 updateInfoHiddenLabel();
-                try {
-                    const resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ hidden })
-                    });
-                    if (!resp.ok) {
-                        const data = await resp.json().catch(() => ({}));
-                        throw new Error(data.error || 'HTTP ' + resp.status);
-                    }
-                    siteInfo.hidden = hidden;
-                    toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
-                } catch (err) {
-                    hiddenToggle.checked = !siteInfo.hidden;
-                    updateInfoHiddenLabel();
-                    toast.error(currentLang === 'zh' ? '更新失败: ' + err.message : 'Failed: ' + err.message);
-                }
+                pendingHidden = hidden;
+                flushHiddenUpdates();
             });
         }
 
@@ -2769,10 +2809,10 @@
         });
         document.addEventListener('touchcancel', () => { resizing = false; });
 
-        // ---- 停靠态拖拽标题栏 → 撕下来变回浮窗 ----
+        // ---- 停靠态拖拽标题栏 → 解除停靠恢复浮窗 ----
         // 单独处理，capture 阶段拦截，避免与 makeDraggable（bubble 阶段）冲突。
         // 增加滑动容忍度与渐进阻尼：先过滤手抖死区，在阈值区间内给予弹性微缩/位移反馈，
-        // 超过阈值后才真正 undock 为浮窗；未过阈值松手则平滑回弹，避免一碰就瞬间缩小。
+        // 拖动距离超过阈值后解除停靠；未超过时恢复原位。
         let dockTearing = false, tearOX = 0, tearOY = 0, tearFired = false;
         let tearStartX = 0, tearStartY = 0, tearMoved = false;
         let tearIsTouch = false, tearDamping = false, tearReboundTimer = null;
@@ -2815,7 +2855,7 @@
                     }
                     return;
                 }
-                // 首次超过阈值：退出停靠，浮窗跟手（若从全宽底停靠撕下，把抓点收进浮窗宽内）
+                // 拖动距离超过阈值后解除停靠；若从全宽底停靠解除，把抓点收进浮窗宽内
                 win.style.transform = '';
                 const targetW = computeFloatingGeometry().w;
                 if (tearOX > targetW - 40) tearOX = Math.max(16, Math.round(targetW / 2));
@@ -2835,7 +2875,7 @@
             if (!dockTearing) return;
             dockTearing = false;
             win.classList.remove('dragging');
-            // 撕下后的落点才是最终位置：undock 时存的是起手点，这里补存终态
+            // 解除停靠后的落点才是最终位置：undock 时存的是起手点，这里补存终态
             if (tearFired) {
                 const l = parseFloat(win.style.left), t = parseFloat(win.style.top);
                 if (Number.isFinite(l) && Number.isFinite(t)) persistPos({ winLeft: l, winTop: t });
@@ -2853,7 +2893,7 @@
             }
         }
         titlebar.addEventListener('mousedown', e => {
-            if (e.target.closest('button')) return;       // 点按钮（如"-"）不撕
+            if (e.target.closest('button')) return;       // 点按钮（如"-"）不触发解除停靠
             if (startTear(e.clientX, e.clientY, false)) { e.preventDefault(); e.stopPropagation(); }
         }, true);
         document.addEventListener('mousemove', e => moveTear(e.clientX, e.clientY));
@@ -2931,7 +2971,7 @@
         let lastTitleClick = 0;
         titlebar.addEventListener('click', e => {
             if (e.target.closest('button')) return; // 点按钮不算
-            // 刚完成一次"撕下浮窗"拖拽：松手带出的 click 不参与双击计数，
+            // 刚完成一次解除停靠拖拽：松手带出的 click 不参与双击计数，
             // 否则拖完紧接一次单击会被误判成双击又停靠回去。
             if (tearMoved) { tearMoved = false; lastTitleClick = 0; return; }
             const now = Date.now();
@@ -3344,12 +3384,14 @@
         function openMenu() {
             trigger.setAttribute('aria-expanded', 'true');
             menu.classList.add('open');
+            syncHeaderMenuLayer();
             if (!loaded) load();
             else render(); // 已加载过则刷新 active 高亮（currentRef 可能已切换）
         }
         function close() {
             trigger.setAttribute('aria-expanded', 'false');
             menu.classList.remove('open');
+            syncHeaderMenuLayer();
         }
         function toggle() { isOpen() ? close() : openMenu(); }
 
