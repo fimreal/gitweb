@@ -1765,6 +1765,12 @@
         toc.className = 'viewer-toc';
         const summary = document.createElement('summary');
         setReadingLabel(summary, 'Contents', '目录');
+        summary.setAttribute('aria-expanded', 'false');
+        // 目录入口保持紧凑，内容按需打开；details 的原生键盘行为仍然保留。
+        toc.open = false;
+        toc.addEventListener('toggle', () => {
+            summary.setAttribute('aria-expanded', String(toc.open));
+        });
         const list = document.createElement('ul');
         list.className = 'viewer-toc-list';
         entries.forEach(entry => {
@@ -1781,6 +1787,10 @@
         toc.append(summary, list);
         toc.addEventListener('keydown', event => {
             if (event.key === 'Escape' && toc.open) { toc.open = false; summary.focus(); }
+        });
+        summary.addEventListener('click', () => {
+            // toggle 事件负责最终状态；这里避免在浏览器切换前留下错误的 aria 值。
+            requestAnimationFrame(() => summary.setAttribute('aria-expanded', String(toc.open)));
         });
         return toc;
     }
