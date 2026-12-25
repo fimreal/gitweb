@@ -21,14 +21,15 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	}
 	html := string(tpl)
 	for _, want := range []string{
-		"function createContents(entries, navigate)",
+		"function createContents(entries, navigate, inline = false)",
 		"if (!entries.length) return;",
 		"toc.className = 'viewer-toc';",
 		"toc.open = false;",
 		"summary.setAttribute('aria-expanded', 'false')",
-		"event.key === 'Escape' && toc.open",
+		"!inline && event.key === 'Escape' && toc.open",
 		"button.className = 'viewer-toc-item'",
-		"if (toc) bar.append(toc);",
+		"button.textContent = entry.label",
+		"createContents(outlineEntries, navigate, true)",
 		"function renderTextWithPagination(",
 		"controls.className = 'reading-controls';",
 		"previous.disabled = page === 1",
@@ -41,6 +42,9 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		`id="page-size-btn"`,
 		`id="page-size-dialog"`,
 		`id="page-size-input"`,
+		"function placeReadingControls()",
+		"mountReadingControls(controls);",
+		"clearReadingControls();",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("viewer.html 缺少目录/分页/窄屏契约 %q", want)
@@ -54,11 +58,9 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	css := string(cssBytes)
 	for _, want := range []string{
 		".viewer-toc-list {",
-		"position: absolute;",
-		"bottom: 100%;",
-		"width: min(320px, calc(100% - 8px - env(safe-area-inset-left) - env(safe-area-inset-right)));",
-		"max-height: min(50dvh, 420px, calc(100dvh - var(--header-h, 56px) - var(--reading-bottom, 0px) - 48px));",
-		"overflow: auto;",
+		"list-style: none;",
+		".viewer-toc-inline > summary { display: none; }",
+		".floating-tree-outline-list {",
 		"overscroll-behavior: contain;",
 		"max-width: calc(100vw - 16px);",
 		".reading-controls.collapsed > *:not(.reading-collapse) { display: none; }",
@@ -121,6 +123,90 @@ func TestViewerTreeGesturesAndSiteInfoContracts(t *testing.T) {
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css 缺少 QEST-312 契约 %q", want)
+		}
+	}
+}
+
+
+// TestViewerMergedOutlineModeContracts 守住 QEST-323 的合并面板契约：
+// 1. 标题栏切换按钮在文件列表与目录大纲间切换，模式/文案中英双语清晰；
+// 2. 目录复用 createContents + 原跳转逻辑（Markdown focusReadingTarget / 源码 jumpToLine），
+//    条目文本用 textContent 渲染，无 XSS；
+// 3. 分页控件只在多页时存在，且文件列表模式在阅读栏、目录模式迁入面板底部（单一 DOM，不重复）；
+// 4. 页面下方阅读栏不再承载独立 .viewer-toc，并移除其布局补偿（:has 规则）。
+func TestViewerMergedOutlineModeContracts(t *testing.T) {
+	tpl, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatalf("read viewer.html: %v", err)
+	}
+	html := string(tpl)
+	for _, want := range []string{
+		`id="tree-mode-toggle"`,
+		`id="tree-mode-label"`,
+		`id="floating-tree-outline"`,
+		`id="floating-tree-outline-list"`,
+		`id="floating-tree-outline-controls"`,
+		"let treeMode = 'files';",
+		"function initTreeModeToggle()",
+		"function updateTreeModeUI()",
+		"function placeReadingControls()",
+		"function clearReadingChrome()",
+		"treeMode = treeMode === 'toc' ? 'files' : 'toc';",
+		"if (treeMode === 'toc' && searchOpen) setSearchOpen(false);",
+		"setOutline(entries, entry => focusReadingTarget(area, entry.target));",
+		"setOutline(entries, jumpToLine);",
+		"controls.className = 'reading-controls';",
+		"sizeBtn.className = 'reading-page-size';",
+		"setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');",
+		"openPageSizeDialog(sizeBtn)",
+		"controls.append(previous, label, next, sizeBtn, collapse);",
+		"clearReadingChrome();",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("viewer.html 缺少 QEST-323 合并目录契约 %q", want)
+		}
+	}
+	for _, banned := range []string{
+		"bar.append(toc)",
+		"bar.prepend(controls)",
+		"bar.querySelector('.viewer-toc')",
+		"bar.querySelector('.reading-controls')",
+	} {
+		if strings.Contains(html, banned) {
+			t.Errorf("viewer.html 仍残留阅读栏独立目录/分页挂载 %q", banned)
+		}
+	}
+
+	cssBytes, err := web.Static.ReadFile("static/css/viewer.css")
+	if err != nil {
+		t.Fatalf("read viewer.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		".floating-tree-mode-toggle {",
+		".floating-tree-window.toc-mode .floating-tree-mode-toggle .ft-mode-icon-files { display: block; }",
+		".floating-tree-outline {",
+		".floating-tree-outline[hidden] { display: none; }",
+		".floating-tree-outline-list {",
+		".floating-tree-outline-controls:empty { display: none; }",
+		".floating-tree-outline-controls:not(:empty) {",
+		".floating-tree-outline-controls .reading-controls {",
+		".viewer-toc-inline > summary { display: none; }",
+		".reading-controls .reading-page-size {",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("viewer.css 缺少 QEST-323 合并目录契约 %q", want)
+		}
+	}
+	for _, banned := range []string{
+		".content-area:has(+ .reading-bar:not(:empty))",
+		".reading-bar:not(:has(.reading-controls))",
+		"inset-inline-end: max(4px, env(safe-area-inset-right));",
+		"max-height: min(50dvh, 420px",
+		"bottom: 100%;",
+	} {
+		if strings.Contains(css, banned) {
+			t.Errorf("viewer.css 仍残留阅读栏目录弹层/布局补偿 %q", banned)
 		}
 	}
 }

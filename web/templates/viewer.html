@@ -14,7 +14,14 @@
                 <svg class="ft-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
                 </svg>
-                <span class="ft-title" data-en="Files" data-zh="文件目录">文件目录</span>
+                <span class="ft-title" id="tree-title" data-en="Files" data-zh="文件目录">文件目录</span>
+                <button class="floating-tree-mode-toggle" id="tree-mode-toggle" type="button"
+                        title="切换到目录大纲" data-en-title="Switch to contents outline" data-zh-title="切换到目录大纲"
+                        aria-label="切换到目录大纲" aria-pressed="false">
+                    <svg class="ft-mode-icon-contents" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M4 12h16M4 18h7"/><path d="M19 4.5v3M17.5 6h3"/></svg>
+                    <svg class="ft-mode-icon-files" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                    <span class="ft-mode-label" id="tree-mode-label" data-en="Contents" data-zh="目录">目录</span>
+                </button>
             </h3>
             <div class="floating-tree-controls">
                 <!-- 停靠方向切换按钮：仅 docked 态显示，点击弹菜单切左/底/右 -->
@@ -57,6 +64,11 @@
         </div>
         <div class="floating-tree-content" id="floating-tree-content">
             <div class="tree-loading" data-en="Loading..." data-zh="加载中...">加载中...</div>
+        </div>
+        <!-- 目录大纲模式：复用当前文件的 headings/大纲跳转；底部承载分页/每页行数设置（仅多页时显示） -->
+        <div class="floating-tree-outline" id="floating-tree-outline" hidden>
+            <div class="floating-tree-outline-list" id="floating-tree-outline-list"></div>
+            <div class="floating-tree-outline-controls" id="floating-tree-outline-controls"></div>
         </div>
     </div>
 
@@ -298,6 +310,11 @@
     const STORAGE_KEY_LOCAL = 'gitweb_auth_saved_' + pathID;
     const SAVE_DAYS = 7;
     let allFiles = [];
+    let treeMode = 'files'; // 文件树/目录大纲模式：files=文件列表，toc=目录/大纲
+    let outlineToc = null; // 当前文件的目录 DOM（挂到浮动面板，点击跳转复用原逻辑）
+    let outlineEntries = [];
+    let outlineNavigate = null;
+    let outlineControls = null; // 当前文件分页控件（按模式在阅读栏与面板底部间迁移）
     let currentPath = '';
     let fileLoadID = 0;
     let viewSourceMode = false; // 源码模式：true=当前 content-area 显示原始源码
@@ -368,6 +385,7 @@
         updateLineNumbersBtn();
         updateLangToggleBtn();
         updateInfoHiddenLabel();
+        updateTreeModeUI();
         document.querySelectorAll('[data-en-aria][data-zh-aria]').forEach(el => {
             el.setAttribute('aria-label', lang === 'zh' ? el.dataset.zhAria : el.dataset.enAria);
         });
@@ -1600,7 +1618,7 @@
     async function loadFileSource(path) {
         const loadID = ++fileLoadID, url = previewURL(path);
         const area = document.getElementById('content-area');
-        document.getElementById('reading-bar').replaceChildren();
+        clearReadingChrome();
         const cached = contentCache.get(path, true);
         if (cached !== null) {
             renderTextWithPagination(area, path, cached, true);
@@ -1632,7 +1650,7 @@
     async function loadFile(path) {
         const loadID = ++fileLoadID, url = previewURL(path);
         currentPath = path;
-        document.getElementById('reading-bar').replaceChildren();
+        clearReadingChrome();
         const area = document.getElementById('content-area');
         // 源码模式下切换文件：保持源码模式（图片无源码，走正常渲染）
         if (viewSourceMode && !/\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i.test(path)) {
@@ -1742,10 +1760,13 @@
         if (Number.isInteger(saved) && saved >= 1 && saved <= 5000) linesPerPage = saved;
     } catch (_) { /* Storage may be unavailable. */ }
 
-    document.getElementById('page-size-btn').addEventListener('click', () => {
+    let pageSizeOpener = null;
+    function openPageSizeDialog(opener) {
+        pageSizeOpener = opener || document.getElementById('settings-trigger');
         pageSizeInput.value = linesPerPage;
         pageSizeDialog.showModal();
-    });
+    }
+    document.getElementById('page-size-btn').addEventListener('click', () => openPageSizeDialog(document.getElementById('page-size-btn')));
     pageSizeDialog.querySelector('form').addEventListener('submit', event => {
         if (event.submitter?.value !== 'save') return;
         const value = pageSizeInput.valueAsNumber;
@@ -1757,7 +1778,12 @@
         try { localStorage.setItem(LINES_PER_PAGE_KEY, String(value)); } catch (_) { /* Keep the session value. */ }
         document.querySelector('#content-area > .code-container')?.dispatchEvent(new Event('page-size-change'));
     });
-    pageSizeDialog.addEventListener('close', () => document.getElementById('settings-trigger').focus());
+    pageSizeDialog.addEventListener('close', () => {
+        let target = pageSizeOpener;
+        if (!target || !document.contains(target) || target.id === 'page-size-btn') target = document.getElementById('settings-trigger');
+        pageSizeOpener = null;
+        if (target) target.focus();
+    });
 
     function setReadingLabel(element, en, zh, aria = false) {
         if (aria) {
@@ -1778,10 +1804,11 @@
         area.scrollTop += rect.top - top;
     }
 
-    function createContents(entries, navigate) {
+    function createContents(entries, navigate, inline = false) {
         if (!entries.length) return;
         const toc = document.createElement('details');
         toc.className = 'viewer-toc';
+        if (inline) toc.classList.add('viewer-toc-inline');
         const summary = document.createElement('summary');
         setReadingLabel(summary, 'Contents', '目录');
         summary.setAttribute('aria-expanded', 'false');
@@ -1799,24 +1826,132 @@
             button.type = 'button';
             button.className = 'viewer-toc-item';
             button.textContent = entry.label + (entry.line === undefined ? '' : ' · ' + (entry.line + 1));
-            button.addEventListener('click', () => { toc.open = false; navigate(entry); });
+            button.addEventListener('click', () => { if (!inline) toc.open = false; navigate(entry); });
             item.append(button);
             list.append(item);
         });
         toc.append(summary, list);
         toc.addEventListener('keydown', event => {
-            if (event.key === 'Escape' && toc.open) { toc.open = false; summary.focus(); }
+            if (!inline && event.key === 'Escape' && toc.open) { toc.open = false; summary.focus(); }
         });
         summary.addEventListener('click', () => {
             // toggle 事件负责最终状态；这里避免在浏览器切换前留下错误的 aria 值。
             requestAnimationFrame(() => summary.setAttribute('aria-expanded', String(toc.open)));
         });
+        if (inline) {
+            toc.open = true;
+            summary.setAttribute('aria-expanded', 'true');
+        }
         return toc;
     }
 
-    function renderTextWithPagination(area, path, html, rawMode = false, remote = null) {
+    // ---------- 合并面板：文件列表 ⇄ 目录大纲 ----------
+    function renderOutlinePanel() {
+        const list = document.getElementById('floating-tree-outline-list');
+        if (!list) return;
+        if (outlineToc) {
+            if (outlineToc.parentNode !== list) list.replaceChildren(outlineToc);
+            return;
+        }
+        list.replaceChildren();
+        const empty = document.createElement('div');
+        empty.className = 'tree-empty';
+        empty.textContent = currentLang === 'zh' ? '当前文件没有目录' : 'No contents for this file';
+        list.append(empty);
+    }
+
+    function setOutline(entries, navigate) {
+        outlineEntries = entries || [];
+        outlineNavigate = navigate;
+        outlineToc = outlineEntries.length ? createContents(outlineEntries, navigate, true) : null;
+        renderOutlinePanel();
+    }
+
+    // 分页控件只有一份 DOM：文件列表模式归阅读栏，目录模式迁入面板底部，避免重复与底部占位。
+    function placeReadingControls() {
         const bar = document.getElementById('reading-bar');
-        bar.replaceChildren();
+        const footer = document.getElementById('floating-tree-outline-controls');
+        if (footer) footer.replaceChildren();
+        if (bar) bar.replaceChildren();
+        if (!outlineControls) return;
+        const target = treeMode === 'toc' ? footer : bar;
+        if (target === footer && outlineControls.__resetCollapse) outlineControls.__resetCollapse();
+        if (target) target.append(outlineControls);
+    }
+
+    function mountReadingControls(controls) {
+        if (outlineControls && outlineControls !== controls) outlineControls.remove();
+        outlineControls = controls;
+        placeReadingControls();
+    }
+
+    function clearReadingControls() {
+        outlineControls = null;
+        placeReadingControls();
+    }
+
+    function clearReadingChrome() {
+        outlineControls = null;
+        outlineToc = null;
+        outlineEntries = [];
+        outlineNavigate = null;
+        placeReadingControls();
+        renderOutlinePanel();
+    }
+
+    function updateTreeModeUI() {
+        const win = document.getElementById('floating-tree-window');
+        const content = document.getElementById('floating-tree-content');
+        const outline = document.getElementById('floating-tree-outline');
+        if (!win || !content || !outline) return;
+        const isToc = treeMode === 'toc';
+        win.classList.toggle('toc-mode', isToc);
+        content.hidden = isToc;
+        outline.hidden = !isToc;
+        const title = document.getElementById('tree-title');
+        if (title) {
+            const en = isToc ? 'Contents' : 'Files';
+            const zh = isToc ? '目录' : '文件目录';
+            title.dataset.en = en;
+            title.dataset.zh = zh;
+            title.textContent = currentLang === 'zh' ? zh : en;
+        }
+        const label = document.getElementById('tree-mode-label');
+        if (label) {
+            const en = isToc ? 'Files' : 'Contents';
+            const zh = isToc ? '文件' : '目录';
+            label.dataset.en = en;
+            label.dataset.zh = zh;
+            label.textContent = currentLang === 'zh' ? zh : en;
+        }
+        const toggle = document.getElementById('tree-mode-toggle');
+        if (toggle) {
+            const en = isToc ? 'Switch to file list' : 'Switch to contents outline';
+            const zh = isToc ? '切换到文件列表' : '切换到目录大纲';
+            toggle.dataset.enTitle = en;
+            toggle.dataset.zhTitle = zh;
+            toggle.title = currentLang === 'zh' ? zh : en;
+            toggle.setAttribute('aria-label', toggle.title);
+            toggle.setAttribute('aria-pressed', isToc ? 'true' : 'false');
+        }
+        placeReadingControls();
+        renderOutlinePanel();
+    }
+
+    function initTreeModeToggle() {
+        const toggle = document.getElementById('tree-mode-toggle');
+        if (!toggle) return;
+        updateTreeModeUI();
+        toggle.addEventListener('click', event => {
+            event.stopPropagation();
+            treeMode = treeMode === 'toc' ? 'files' : 'toc';
+            if (treeMode === 'toc' && searchOpen) setSearchOpen(false);
+            updateTreeModeUI();
+        });
+    }
+
+    function renderTextWithPagination(area, path, html, rawMode = false, remote = null) {
+        clearReadingChrome();
         const isSource = rawMode || (html.startsWith('<pre><code>') && html.endsWith('</code></pre>'));
         if (!isSource) {
             area.innerHTML = '<div class="markdown-body">' + html + '</div>';
@@ -1824,8 +1959,7 @@
             const entries = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(target => ({
                 target, label: target.textContent.trim(), depth: Number(target.tagName.slice(1)) - 1
             })).filter(entry => entry.label);
-            const toc = createContents(entries, entry => focusReadingTarget(area, entry.target));
-            if (toc) bar.append(toc);
+            setOutline(entries, entry => focusReadingTarget(area, entry.target));
             return;
         }
         const encoded = html.slice('<pre><code>'.length, html.length - '</code></pre>'.length);
@@ -1853,7 +1987,7 @@
             if (remote) {
                 data = [current, snapshot].find(p => p?.page === requested && p.per_page === perPage);
                 if (!data) {
-                    const controls = bar.querySelector('.reading-controls');
+                    const controls = outlineControls;
                     controls?.setAttribute('aria-busy', 'true');
                     try {
                         const resp = await authFetch(remote.url + '&page=' + requested + '&per_page=' + perPage);
@@ -1899,6 +2033,9 @@
                 const input = document.createElement('input'); input.type = 'text'; input.inputMode = 'numeric'; input.value = page; setReadingLabel(input, 'Page number', '页码', true);
                 const count = document.createElement('span'); count.textContent = '/ ' + total; label.append(input, count);
                 const next = document.createElement('button'); next.type = 'button'; next.disabled = page === total; setReadingLabel(next, 'Next', '下一页');
+                const sizeBtn = document.createElement('button'); sizeBtn.type = 'button'; sizeBtn.className = 'reading-page-size';
+                setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');
+                sizeBtn.addEventListener('click', () => openPageSizeDialog(sizeBtn));
                 const collapse = document.createElement('button'); collapse.type = 'button'; collapse.className = 'reading-collapse';
                 const syncCollapse = () => {
                     controls.classList.toggle('collapsed', collapsed);
@@ -1908,6 +2045,7 @@
                     else setReadingLabel(collapse, 'Collapse page navigation', '收起分页栏', true);
                 };
                 syncCollapse();
+                controls.__resetCollapse = () => { if (collapsed) { collapsed = false; syncCollapse(); } };
                 previous.addEventListener('click', () => renderPage(page - 1, true)); next.addEventListener('click', () => renderPage(page + 1, true));
                 const validate = () => {
                     const value = Number(input.value);
@@ -1916,11 +2054,11 @@
                 };
                 input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); validate(); } }); input.addEventListener('blur', validate);
                 collapse.addEventListener('click', () => { collapsed = !collapsed; syncCollapse(); });
-                controls.append(previous, label, next, collapse);
-                bar.querySelector('.reading-controls')?.remove();
-                bar.prepend(controls);
+                controls.append(previous, label, next, sizeBtn, collapse);
+                mountReadingControls(controls);
+            } else {
+                clearReadingControls();
             }
-            if (total === 1) bar.querySelector('.reading-controls')?.remove();
             container.addEventListener('page-size-change', () => renderPage(Math.floor(start / linesPerPage) + 1));
             area.scrollTop = 0;
             const code = container.querySelector('code');
@@ -1930,9 +2068,7 @@
         }
 
         function renderToc(entries) {
-            bar.querySelector('.viewer-toc')?.remove();
-            const toc = createContents(entries, jumpToLine);
-            if (toc) bar.append(toc);
+            setOutline(entries, jumpToLine);
         }
         async function jumpToLine(entry) {
             const targetPage = Math.floor(entry.line / linesPerPage) + 1;
@@ -3225,6 +3361,7 @@
     // ---------- 启动 ----------
     document.addEventListener('DOMContentLoaded', () => {
         initFloatingTree();
+        initTreeModeToggle();
         initTreeSearch();
         initAutoHideHeader();
         initBranchSwitcher();

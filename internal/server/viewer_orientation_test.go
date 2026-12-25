@@ -43,13 +43,16 @@ func TestViewerOrientationReflowContracts(t *testing.T) {
 		t.Fatalf("read viewer.css: %v", err)
 	}
 	css := string(cssBytes)
+	if strings.Contains(css, ".content-area:has(+ .reading-bar:not(:empty))") {
+		t.Error("viewer.css 不应再保留阅读栏目录的 :has 布局补偿（QEST-323 已移除独立阅读栏目录）")
+	}
 	for _, want := range []string{
 		"min-width: min(180px, 60vw);",
 		"padding-left: env(safe-area-inset-left, 0px);",
 		"padding-right: env(safe-area-inset-right, 0px);",
 		"padding-bottom: env(safe-area-inset-bottom, 0px);",
 		"max-height: min(70dvh, calc(100dvh - var(--header-h, 52px)));",
-		".content-area:has(+ .reading-bar:not(:empty))",
+		".floating-tree-outline {",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css 缺少安全区/窄屏防溢出规则 %q", want)
