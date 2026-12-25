@@ -54,7 +54,7 @@ func TestPageResourceManifest(t *testing.T) {
 		},
 		{
 			name: "viewer", path: "/demo/", status: http.StatusOK,
-			contains: []string{"/static/css/viewer.css", "/static/css/toast.css", "/static/js/toast.js", "/static/js/theme.js"},
+			contains: []string{"/static/css/viewer.css", "/static/css/toast.css", "/static/js/toast.js", "/static/js/visibility.js", "/static/js/theme.js"},
 			absent:   []string{"/static/css/style.css"},
 		},
 		{

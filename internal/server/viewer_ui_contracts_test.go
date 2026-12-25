@@ -87,15 +87,18 @@ func TestViewerTreeGesturesAndSiteInfoContracts(t *testing.T) {
 		t.Fatalf("read viewer.html: %v", err)
 	}
 	html := string(tpl)
+	visBytes, err := web.Static.ReadFile("static/js/visibility.js")
+	if err != nil {
+		t.Fatalf("read visibility.js: %v", err)
+	}
+	visJS := string(visBytes)
 	for _, want := range []string{
 		"function setSafeGitUrl(value)",
 		"url.protocol === 'http:' || url.protocol === 'https:'",
 		"link.target = '_blank';",
 		"link.rel = 'noopener noreferrer';",
 		"link.textContent = raw;",
-		"hiddenToggle.checked = !siteInfo.hidden;",
-		"const hidden = !hiddenToggle.checked;",
-		"body: JSON.stringify({ hidden })",
+		`<script src="/static/js/visibility.js"></script>`,
 		"updateInfoHiddenLabel();",
 		`<span class="vt-label" id="info-hidden-label"></span>`,
 		"const deadzone = tearIsTouch ? 12 : 6;",
@@ -105,6 +108,15 @@ func TestViewerTreeGesturesAndSiteInfoContracts(t *testing.T) {
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("viewer.html 缺少 QEST-312 契约 %q", want)
+		}
+	}
+	for _, want := range []string{
+		"hiddenToggle.checked = !siteInfo.hidden;",
+		"const hidden = !hiddenToggle.checked;",
+		"body: JSON.stringify({ hidden })",
+	} {
+		if !strings.Contains(visJS, want) {
+			t.Errorf("visibility.js 缺少 QEST-312 契约 %q", want)
 		}
 	}
 
@@ -211,10 +223,10 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	}
 }
 
-// TestViewerVisibilityQueueAndSettingsLayerContracts 守住 QEST-335 与 QEST-336 的前端回归契约：
-// 1. 可见性切换严格串行提交（队列保留最后一次选择），结束后按服务端确认值同步开关与文案；
-// 2. 区分明确回滚与提交结果未知（网络中断/超时/网关异常）：结果未知时不丢弃队列、不按旧确认值跳过，
-//    仍无法确认时显示「状态未确认」并提供重试按钮，绝不误显为「隐藏」；
+// TestViewerVisibilityQueueAndSettingsLayerContracts 守住 QEST-335/QEST-336/QEST-337 的前端回归契约：
+// 1. 可见性切换通过 /static/js/visibility.js 严格串行提交，仅在响应体含布尔值 hidden 时确认成功；
+// 2. 仅在接口明确返回可识别的拒绝/回滚结果时保留原确认值，其余异常响应（网关 524、HTML/非约定 500、
+//    504、其他 4xx/5xx、缺失布尔 hidden 的 200、网络错误）一律按未确认处理并允许重试，绝不误显隐藏；
 // 3. 设置或分支下拉菜单展开时标题栏提升到浮动文件树之上，防止误点文件行；
 // 4. 解除停靠注释使用准确描述，不保留「撕下来」「一碰就瞬间缩小」等含糊用语。
 func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
@@ -226,34 +238,49 @@ func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 	for _, want := range []string{
 		"function syncHeaderMenuLayer()",
 		"header.classList.toggle('menu-open', settingsOpen || branchOpen);",
-		"let hiddenSaving = false;",
-		"let pendingHidden = null;",
+		`<script src="/static/js/visibility.js"></script>`,
+		"window.GitwebVisibility.createVisibilityController(",
 		"hiddenConfirmed: true,",
-		"function isDefiniteRollbackStatus(status)",
-		"function syncVisibilityUI()",
-		"async function flushHiddenUpdates()",
-		"while (pendingHidden !== null)",
-		"if (siteInfo.hiddenConfirmed && hidden === siteInfo.hidden)",
-		"siteInfo.hidden = typeof data.hidden === 'boolean' ? data.hidden : hidden;",
-		"siteInfo.hiddenConfirmed = true;",
-		"siteInfo.hiddenConfirmed = false;",
-		"hiddenToggle.indeterminate = true;",
-		"hiddenToggle.checked = !siteInfo.hidden;",
 		`id="info-hidden-retry"`,
 		"状态未确认",
 		"Status unconfirmed",
 		"拖动距离超过阈值后解除停靠；未超过时恢复原位",
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("viewer.html 缺少 QEST-335/QEST-336 契约 %q", want)
+			t.Errorf("viewer.html 缺少 QEST-335/QEST-336/QEST-337 契约 %q", want)
 		}
 	}
 	for _, banned := range []string{
 		"撕下来",
 		"一碰就瞬间缩小",
+		"isDefiniteRollbackStatus",
+		"typeof data.hidden === 'boolean' ? data.hidden : hidden",
 	} {
 		if strings.Contains(html, banned) {
-			t.Errorf("viewer.html 仍包含应替换的用语 %q", banned)
+			t.Errorf("viewer.html 仍包含应替换的用语或旧实现 %q", banned)
+		}
+	}
+
+	visBytes, err := web.Static.ReadFile("static/js/visibility.js")
+	if err != nil {
+		t.Fatalf("read visibility.js: %v", err)
+	}
+	visJS := string(visBytes)
+	for _, want := range []string{
+		"async function parseVisibilityResponse(resp)",
+		"function isDefiniteRollbackResponse(resp, data)",
+		"function classifyVisibilityResponse(resp, data)",
+		"function createVisibilityController(opts)",
+		"while (pendingHidden !== null)",
+		"if (siteInfo.hiddenConfirmed && hidden === siteInfo.hidden)",
+		"siteInfo.hidden = outcome.hidden;",
+		"siteInfo.hiddenConfirmed = true;",
+		"siteInfo.hiddenConfirmed = false;",
+		"hiddenToggle.indeterminate = true;",
+		"hiddenToggle.checked = !siteInfo.hidden;",
+	} {
+		if !strings.Contains(visJS, want) {
+			t.Errorf("visibility.js 缺少可见性状态机契约 %q", want)
 		}
 	}
 
