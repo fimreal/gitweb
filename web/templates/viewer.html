@@ -277,7 +277,7 @@
                         <label class="visibility-toggle-inline">
                             <input type="checkbox" id="info-hidden-toggle">
                             <span class="vt-switch"><span class="vt-thumb"></span></span>
-                            <span class="vt-label" id="info-hidden-label" data-en="Public (listed in sites)" data-zh="公开（出现在站点列表）"></span>
+                            <span class="vt-label" id="info-hidden-label"></span>
                         </label>
                     </dd>
                 </div>
@@ -363,10 +363,11 @@
             el.title = lang === 'zh' ? el.getAttribute('data-zh-title') : el.getAttribute('data-en-title');
         });
         updateThemeBtn();
-        // 三个「动态文案」按钮：label 由各自 update 函数按 currentLang 重算
+        // 动态文案按钮与站点可见性标签：由各自 update 函数按 currentLang 重算
         updateHiddenFilesBtn();
         updateLineNumbersBtn();
         updateLangToggleBtn();
+        updateInfoHiddenLabel();
         document.querySelectorAll('[data-en-aria][data-zh-aria]').forEach(el => {
             el.setAttribute('aria-label', lang === 'zh' ? el.dataset.zhAria : el.dataset.enAria);
         });
@@ -755,19 +756,20 @@
         hidden: {{ if .Hidden }}true{{ else }}false{{ end }}
     };
 
+    function updateInfoHiddenLabel() {
+        const hiddenToggle = document.getElementById('info-hidden-toggle');
+        const hiddenLabel = document.getElementById('info-hidden-label');
+        if (!hiddenLabel) return;
+        const isPublic = hiddenToggle ? hiddenToggle.checked : !siteInfo.hidden;
+        const publicText = currentLang === 'zh' ? '公开（出现在站点列表）' : 'Public (listed in sites)';
+        const hiddenText = currentLang === 'zh' ? '隐藏（仅直链访问）' : 'Hidden (link only)';
+        hiddenLabel.textContent = isPublic ? publicText : hiddenText;
+    }
+
     function initSiteInfo() {
         const btn = document.getElementById('site-info-btn');
         if (!btn) return;
         const hiddenToggle = document.getElementById('info-hidden-toggle');
-        const hiddenLabel = document.getElementById('info-hidden-label');
-
-        function updateHiddenLabel() {
-            if (!hiddenLabel) return;
-            const isPublic = hiddenToggle ? hiddenToggle.checked : !siteInfo.hidden;
-            const publicText = currentLang === 'zh' ? '公开（出现在站点列表）' : 'Public (listed in sites)';
-            const hiddenText = currentLang === 'zh' ? '隐藏（仅直链访问）' : 'Hidden (link only)';
-            hiddenLabel.textContent = isPublic ? publicText : hiddenText;
-        }
 
         function setSafeGitUrl(value) {
             const container = document.getElementById('info-giturl');
@@ -811,7 +813,7 @@
             document.getElementById('info-views').textContent = siteInfo.views;
             if (hiddenToggle) {
                 hiddenToggle.checked = !siteInfo.hidden;
-                updateHiddenLabel();
+                updateInfoHiddenLabel();
             }
             document.getElementById('info-modal').style.display = 'flex';
             closeSettings();
@@ -820,12 +822,12 @@
         if (hiddenToggle) {
             hiddenToggle.addEventListener('change', async () => {
                 const hidden = !hiddenToggle.checked;
-                updateHiddenLabel();
+                updateInfoHiddenLabel();
                 try {
                     const resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ hidden: !hiddenToggle.checked })
+                        body: JSON.stringify({ hidden })
                     });
                     if (!resp.ok) {
                         const data = await resp.json().catch(() => ({}));
@@ -835,7 +837,7 @@
                     toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
                 } catch (err) {
                     hiddenToggle.checked = !siteInfo.hidden;
-                    updateHiddenLabel();
+                    updateInfoHiddenLabel();
                     toast.error(currentLang === 'zh' ? '更新失败: ' + err.message : 'Failed: ' + err.message);
                 }
             });
@@ -2011,8 +2013,13 @@
         const move = (clientX, clientY) => {
             if (!dragging) return;
             const dx = clientX - startX, dy = clientY - startY;
-            if (!moved && Math.hypot(dx, dy) < dragThreshold) return;
-            if (!moved) { dragOriginX = startX + Math.sign(dx) * dragThreshold; dragOriginY = startY + Math.sign(dy) * dragThreshold; }
+            const dragDist = Math.hypot(dx, dy);
+            if (!moved && dragDist < dragThreshold) return;
+            if (!moved) {
+                const ratio = dragDist > 0 ? dragThreshold / dragDist : 0;
+                dragOriginX = startX + dx * ratio;
+                dragOriginY = startY + dy * ratio;
+            }
             moved = true;
             const w = el.offsetWidth, h = el.offsetHeight;
             const vw = vvW(), vh = vvH();
@@ -2058,6 +2065,7 @@
             e.preventDefault();
         }, { passive: false });
         document.addEventListener('touchend', up);
+        document.addEventListener('touchcancel', up);
 
         return {
             didMove: () => moved,
@@ -2114,7 +2122,7 @@
                 'morphing', 'morph-icon-in',
                 'morph-dir-minimize', 'morph-dir-restore',
                 'morphing-icon-in', 'morphing-icon-out',
-                'dragging'
+                'dragging', 'tear-rebound'
             );
         }
         function clearWindowInlineGeometry() {
@@ -2627,25 +2635,52 @@
 
         // ---- 停靠态拖拽标题栏 → 撕下来变回浮窗 ----
         // 单独处理，capture 阶段拦截，避免与 makeDraggable（bubble 阶段）冲突。
-        // 移动超过 4px 才 undock 并让浮窗跟手：双击手势里 1-2px 的手抖很常见，
-        // 无阈值会把"双击停靠/退出"误判成撕下，布局来回跳。
+        // 增加滑动容忍度与渐进阻尼：先过滤手抖死区，在阈值区间内给予弹性微缩/位移反馈，
+        // 超过阈值后才真正 undock 为浮窗；未过阈值松手则平滑回弹，避免一碰就瞬间缩小。
         let dockTearing = false, tearOX = 0, tearOY = 0, tearFired = false;
         let tearStartX = 0, tearStartY = 0, tearMoved = false;
-        function startTear(clientX, clientY) {
+        let tearIsTouch = false, tearDamping = false, tearReboundTimer = null;
+        function clearTearRebound() {
+            if (tearReboundTimer) { clearTimeout(tearReboundTimer); tearReboundTimer = null; }
+            win.classList.remove('tear-rebound');
+        }
+        function startTear(clientX, clientY, isTouch) {
             if (!win.classList.contains('docked')) return false;
+            clearTearRebound();
             const r = win.getBoundingClientRect();
             tearOX = clientX - r.left;
             tearOY = clientY - r.top;
             tearStartX = clientX; tearStartY = clientY;
+            tearIsTouch = !!isTouch;
             tearFired = false;
+            tearDamping = false;
             dockTearing = true;
             return true;
         }
         function moveTear(clientX, clientY) {
             if (!dockTearing) return;
             if (!tearFired) {
-                if (Math.abs(clientX - tearStartX) <= 4 && Math.abs(clientY - tearStartY) <= 4) return;
-                // 首次有效移动：退出停靠，浮窗跳到鼠标下跟手（若从全宽底停靠撕下，把抓点收进浮窗宽内）
+                const dx = clientX - tearStartX, dy = clientY - tearStartY;
+                const dist = Math.hypot(dx, dy);
+                const deadzone = tearIsTouch ? 12 : 6;
+                const threshold = tearIsTouch ? 56 : 28;
+                if (dist < deadzone) return;
+                if (dist < threshold) {
+                    tearDamping = true;
+                    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    if (!reduceMotion) {
+                        const progress = (dist - deadzone) / (threshold - deadzone);
+                        const rubber = 1 - Math.exp(-2.2 * progress);
+                        const maxPull = tearIsTouch ? 18 : 10;
+                        const tx = (dx / dist) * maxPull * rubber;
+                        const ty = (dy / dist) * maxPull * rubber;
+                        const scale = 1 - 0.045 * rubber;
+                        win.style.transform = 'translate3d(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px,0) scale(' + scale.toFixed(4) + ')';
+                    }
+                    return;
+                }
+                // 首次超过阈值：退出停靠，浮窗跟手（若从全宽底停靠撕下，把抓点收进浮窗宽内）
+                win.style.transform = '';
                 const targetW = computeFloatingGeometry().w;
                 if (tearOX > targetW - 40) tearOX = Math.max(16, Math.round(targetW / 2));
                 undock(clientX - tearOX, clientY - tearOY);
@@ -2668,18 +2703,29 @@
             if (tearFired) {
                 const l = parseFloat(win.style.left), t = parseFloat(win.style.top);
                 if (Number.isFinite(l) && Number.isFinite(t)) persistPos({ winLeft: l, winTop: t });
+            } else if (tearDamping) {
+                tearMoved = true;
+                tearDamping = false;
+                const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (reduceMotion) {
+                    win.style.transform = '';
+                } else {
+                    win.classList.add('tear-rebound');
+                    win.style.transform = '';
+                    tearReboundTimer = setTimeout(clearTearRebound, 260);
+                }
             }
         }
         titlebar.addEventListener('mousedown', e => {
             if (e.target.closest('button')) return;       // 点按钮（如"-"）不撕
-            if (startTear(e.clientX, e.clientY)) { e.preventDefault(); e.stopPropagation(); }
+            if (startTear(e.clientX, e.clientY, false)) { e.preventDefault(); e.stopPropagation(); }
         }, true);
         document.addEventListener('mousemove', e => moveTear(e.clientX, e.clientY));
         document.addEventListener('mouseup', endTear);
         titlebar.addEventListener('touchstart', e => {
             const t = e.touches[0];
             if (e.target.closest('button')) return;
-            if (startTear(t.clientX, t.clientY)) { e.stopPropagation(); }
+            if (startTear(t.clientX, t.clientY, true)) { e.stopPropagation(); }
         }, { capture: true, passive: true });
         document.addEventListener('touchmove', e => {
             if (!dockTearing) return;
@@ -2687,6 +2733,7 @@
             e.preventDefault();
         }, { passive: false });
         document.addEventListener('touchend', endTear);
+        document.addEventListener('touchcancel', endTear);
         // 停靠态下宽度/高度变化时同步让位（用户拖边缘改尺寸）
         if (window.ResizeObserver && insetHost) {
             const dro = new ResizeObserver(() => {

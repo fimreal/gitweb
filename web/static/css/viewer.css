@@ -318,6 +318,19 @@ body {
     word-break: break-all;
     line-height: 1.45;
 }
+.info-row dd a {
+    color: var(--accent);
+    text-decoration: none;
+}
+.info-row dd a:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+}
+.info-row dd a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: var(--r-sm);
+}
 /* 站点信息弹窗里的可见性开关 */
 .info-row.info-row-toggle dd {
     display: flex;
@@ -361,6 +374,10 @@ body {
 }
 .visibility-toggle-inline input:checked + .vt-switch .vt-thumb {
     transform: translateX(16px);
+}
+.visibility-toggle-inline input:focus-visible + .vt-switch {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 .visibility-toggle-inline .vt-label {
     font-size: 0.929rem;
@@ -442,6 +459,7 @@ body {
                 border-radius 0.34s var(--ease-apple), background 0.34s var(--ease-apple);
     transform: translateZ(0);
     will-change: transform, opacity;
+    -webkit-tap-highlight-color: transparent;
     animation: win-pop 0.32s var(--ease-apple);
 }
 @keyframes win-pop {
@@ -927,11 +945,19 @@ body {
     .floating-tree-window.docked-right::after { width: 16px; }
     .floating-tree-window.docked-bottom::after { height: 16px; }
 }
-.floating-tree-window.docked-left:hover::after,
-.floating-tree-window.docked-right:hover::after { background: var(--accent-soft); }
-.floating-tree-window.docked-bottom:hover::after { background: var(--accent-soft); }
+/* 仅精细指针且支持真 hover 的桌面端显示边缘高亮，避免 iOS Safari 双击停靠后
+   因粘性 :hover 在文件树顶部出现浅蓝/浅紫遮挡条 */
+@media (hover: hover) and (pointer: fine) {
+    .floating-tree-window.docked-left:hover::after,
+    .floating-tree-window.docked-right:hover::after,
+    .floating-tree-window.docked-bottom:hover::after { background: var(--accent-soft); }
+}
+.floating-tree-window.docked.tear-rebound {
+    transition: transform 0.24s var(--ease-apple);
+}
 @media (prefers-reduced-motion: reduce) {
-    .floating-tree-window.docked { transition: none; }
+    .floating-tree-window.docked,
+    .floating-tree-window.docked.tear-rebound { transition: none; }
 }
 
 /* 内容区 */

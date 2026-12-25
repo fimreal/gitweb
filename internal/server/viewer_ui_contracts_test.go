@@ -73,3 +73,54 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		}
 	}
 }
+
+// TestViewerTreeGesturesAndSiteInfoContracts 守住 QEST-312 的前端交互与安全契约：
+// 1. 停靠态边缘高亮仅在精细指针 hover 设备生效，防止 iOS Safari 粘性 :hover 出现顶部遮挡条；
+// 2. 停靠态上拉撕下具备死区容忍度、弹性阻尼与 touchcancel 清理，不误触即刻缩小；
+// 3. 站点信息原始地址仅对 http/https 渲染安全外链（noopener noreferrer + textContent），防 XSS；
+// 4. 可见性开关语义为 checked=公开、unchecked=隐藏，并同步 PATCH {hidden: !checked} 与语言切换。
+func TestViewerTreeGesturesAndSiteInfoContracts(t *testing.T) {
+	tpl, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatalf("read viewer.html: %v", err)
+	}
+	html := string(tpl)
+	for _, want := range []string{
+		"function setSafeGitUrl(value)",
+		"url.protocol === 'http:' || url.protocol === 'https:'",
+		"link.target = '_blank';",
+		"link.rel = 'noopener noreferrer';",
+		"link.textContent = raw;",
+		"hiddenToggle.checked = !siteInfo.hidden;",
+		"const hidden = !hiddenToggle.checked;",
+		"body: JSON.stringify({ hidden })",
+		"updateInfoHiddenLabel();",
+		`<span class="vt-label" id="info-hidden-label"></span>`,
+		"const deadzone = tearIsTouch ? 12 : 6;",
+		"const threshold = tearIsTouch ? 56 : 28;",
+		"document.addEventListener('touchcancel', endTear);",
+		"document.addEventListener('touchcancel', up);",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("viewer.html 缺少 QEST-312 契约 %q", want)
+		}
+	}
+
+	cssBytes, err := web.Static.ReadFile("static/css/viewer.css")
+	if err != nil {
+		t.Fatalf("read viewer.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		"-webkit-tap-highlight-color: transparent;",
+		"@media (hover: hover) and (pointer: fine)",
+		".floating-tree-window.docked-bottom:hover::after { background: var(--accent-soft); }",
+		".floating-tree-window.docked.tear-rebound",
+		".info-row dd a {",
+		".visibility-toggle-inline input:focus-visible + .vt-switch",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("viewer.css 缺少 QEST-312 契约 %q", want)
+		}
+	}
+}
