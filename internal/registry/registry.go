@@ -78,23 +78,25 @@ func (r *Registry) EnablePersistence(path string) error {
 		}
 	}
 	r.store = st
-	r.stopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	r.stopCh = stopCh
 	// 防抖落盘：浏览数累加只置 dirty，由该 goroutine 每 5 秒 flush 一次，
 	// 避免每次打开 viewer 都写盘。Close/Flush 时再确保写一次。
-	go r.viewsFlushLoop(5 * time.Second)
+	// 把通道作为参数传入，避免 goroutine 与 Close 对 r.stopCh 的并发读写。
+	go r.viewsFlushLoop(5*time.Second, stopCh)
 	r.mu.Unlock()
 	return nil
 }
 
-// viewsFlushLoop 周期性把未落盘的浏览数写盘，直到 Close。
-func (r *Registry) viewsFlushLoop(interval time.Duration) {
+// viewsFlushLoop 周期性把未落盘的浏览数写盘，直到 Close 关闭 stop。
+func (r *Registry) viewsFlushLoop(interval time.Duration, stop <-chan struct{}) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
 		case <-t.C:
 			r.Flush()
-		case <-r.stopCh:
+		case <-stop:
 			return
 		}
 	}
