@@ -408,6 +408,10 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 
 	site, err := s.registry.Register(gitURL, req.PathID, ref, providerType, nil, req.Hidden)
 	if err != nil {
+		if errors.Is(err, registry.ErrSiteLimitReached) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -418,8 +422,27 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 	})
 }
 
+// handleListSites 返回公开站点的服务端分页结果（按创建时间倒序）。
+// 查询参数：limit（1..maxSitesPageLimit，默认 defaultSitesPageLimit）、offset（>=0，默认 0）、
+// q（匹配 pathid/git_url/ref/provider，大小写不敏感）。隐藏站点永不出现在响应中。
+// 响应同时带 total/offset/limit，前端据此分页，不再一次性拉全量。
 func (s *Server) handleListSites(c *gin.Context) {
-	sites := s.registry.ListPublic()
+	limit, err := sitesQueryInt(c.Query("limit"), defaultSitesPageLimit, 1, maxSitesPageLimit)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
+		return
+	}
+	offset, err := sitesQueryInt(c.Query("offset"), 0, 0, 1_000_000)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid offset"})
+		return
+	}
+	q := strings.TrimSpace(c.Query("q"))
+	if len(q) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "q is too long"})
+		return
+	}
+	sites, total := s.registry.ListPublicPage(offset, limit, q)
 	result := make([]gin.H, len(sites))
 	for i, site := range sites {
 		result[i] = gin.H{
@@ -431,7 +454,26 @@ func (s *Server) handleListSites(c *gin.Context) {
 			"views":      site.Views,
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"sites": result})
+	c.JSON(http.StatusOK, gin.H{"sites": result, "total": total, "offset": offset, "limit": limit})
+}
+
+const (
+	defaultSitesPageLimit = 100
+	maxSitesPageLimit     = 500
+)
+
+func sitesQueryInt(raw string, fallback, minValue, maxValue int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if n < int64(minValue) || n > int64(maxValue) {
+		return 0, errors.New("out of range")
+	}
+	return int(n), nil
 }
 
 func (s *Server) handleDeleteSite(c *gin.Context) {

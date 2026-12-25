@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,5 +387,92 @@ func TestGetReturnedAuthIsIsolatedFromOverlay(t *testing.T) {
 	}
 	if site.Auth != nil {
 		t.Errorf("Auth = %+v, want nil（overlay 不得写回注册表）", site.Auth)
+	}
+}
+
+func TestRegisterSiteLimit(t *testing.T) {
+	r := New()
+	r.SetMaxSites(2)
+	if _, err := r.Register("https://github.com/o/a.git", "a", "main", "github", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Register("https://github.com/o/b.git", "b", "main", "github", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Register("https://github.com/o/c.git", "c", "main", "github", nil, false); !errors.Is(err, ErrSiteLimitReached) {
+		t.Fatalf("third register err = %v, want ErrSiteLimitReached", err)
+	}
+	if got := len(r.ListPublic()); got != 1 {
+		t.Fatalf("ListPublic = %d, want 1 (hidden excluded)", got)
+	}
+	if pub, _ := r.ListPublicPage(0, 10, ""); len(pub) != 1 {
+		t.Fatalf("ListPublicPage public = %d, want 1", len(pub))
+	}
+	if _, err := r.Get("c"); err == nil {
+		t.Fatal("rejected site c was stored")
+	}
+	if err := r.Remove("b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Register("https://github.com/o/c.git", "c", "main", "github", nil, false); err != nil {
+		t.Fatalf("register after freeing slot: %v", err)
+	}
+}
+
+func TestRegisterSiteLimitPersistsWithinCap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	r := New()
+	r.SetMaxSites(2)
+	if err := r.EnablePersistence(path); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, id := range []string{"a", "b"} {
+		if _, err := r.Register("https://github.com/o/"+id+".git", id, "main", "github", nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Register("https://github.com/o/c.git", "c", "main", "github", nil, false); !errors.Is(err, ErrSiteLimitReached) {
+		t.Fatalf("third register err = %v, want ErrSiteLimitReached", err)
+	}
+	st := newFileStore(path)
+	records, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("persisted records = %d, want 2", len(records))
+	}
+}
+
+func TestListPublicPageOrderFilterAndBounds(t *testing.T) {
+	r := New()
+	for _, id := range []string{"one", "two", "three"} {
+		if _, err := r.Register("https://github.com/o/"+id+".git", id, "main", "github", nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Register("https://github.com/o/secret.git", "hidden-one", "main", "github", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	page, total := r.ListPublicPage(0, 2, "")
+	if total != 3 || len(page) != 2 {
+		t.Fatalf("page1 = %d sites total %d, want 2/3", len(page), total)
+	}
+	page2, total := r.ListPublicPage(2, 2, "")
+	if total != 3 || len(page2) != 1 {
+		t.Fatalf("page2 = %d sites total %d, want 1/3", len(page2), total)
+	}
+	none, total := r.ListPublicPage(99, 2, "")
+	if total != 3 || len(none) != 0 {
+		t.Fatalf("beyond end = %d sites total %d, want 0/3", len(none), total)
+	}
+	filtered, total := r.ListPublicPage(0, 10, "TWO")
+	if total != 1 || len(filtered) != 1 || filtered[0].PathID != "two" {
+		t.Fatalf("filtered = %v total %d, want [two]", filtered, total)
+	}
+	if _, total := r.ListPublicPage(0, 10, "hidden-one"); total != 0 {
+		t.Fatalf("hidden site matched query: total %d", total)
 	}
 }

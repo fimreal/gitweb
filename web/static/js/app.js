@@ -17,7 +17,7 @@
     }
 
     function siteCard(s) {
-        return '<a class="site-card" href="/' + escapeHtml(s.pathid) + '/" target="_blank" rel="noopener">'
+        return '<a class="site-card" href="/' + escapeHtml(s.pathid) + '/">'
             + '<div class="site-card-head"><span class="pathid">' + escapeHtml(s.pathid) + '</span>'
             + '<svg class="open-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7"/><path d="M8 7h9v9"/></svg></div>'
             + '<span class="git-url">' + escapeHtml(s.git_url) + '</span>'
@@ -104,8 +104,8 @@
                     resultDiv.className = 'success';
                     resultDiv.innerHTML = `
                         <p><strong>${currentLang === 'zh' ? '✓ 注册成功！' : '✓ Registration successful!'}</strong></p>
-                        <p><strong>Path ID:</strong> <a href="/${escapeHtml(result.pathid)}/" target="_blank">${escapeHtml(result.pathid)}</a></p>
-                        <p><strong>URL:</strong> <a href="${escapeHtml(result.url)}" target="_blank">${escapeHtml(result.url)}</a></p>
+                        <p><strong>Path ID:</strong> <a href="/${escapeHtml(result.pathid)}/">${escapeHtml(result.pathid)}</a></p>
+                        <p><strong>URL:</strong> <a href="${escapeHtml(result.url)}">${escapeHtml(result.url)}</a></p>
                     `;
                     document.getElementById('git_url').value = '';
                     document.getElementById('pathid').value = '';
@@ -128,27 +128,40 @@
         });
     }
 
+    // 首页最近站点：从服务端只取最近 12 条，按视口宽度决定展示数量，
+    // 窄屏保持原有 3 条密度，桌面大屏扩充到 6/8/12 条。
+    const RECENT_FETCH_LIMIT = 12;
+    let recentSites = [];
+
+    function recentVisibleCount() {
+        const w = window.innerWidth || document.documentElement.clientWidth || 1024;
+        if (w <= 768) return 3;
+        if (w < 1100) return 6;
+        if (w < 1500) return 8;
+        return RECENT_FETCH_LIMIT;
+    }
+
+    function renderRecent() {
+        const sitesGrid = document.getElementById('sites-list');
+        const sitesTitle = document.getElementById('sites-title');
+        if (!sitesGrid) return;
+        if (recentSites.length === 0) return;
+        const recent = recentSites.slice(0, recentVisibleCount());
+        sitesGrid.innerHTML = recent.map(siteCard).join('');
+        sitesGrid.style.display = 'grid';
+        if (sitesTitle) sitesTitle.style.display = 'block';
+    }
+
     async function loadSites() {
         try {
-            const response = await fetch('/api/sites');
+            const response = await fetch('/api/sites?limit=' + RECENT_FETCH_LIMIT);
             if (!response.ok) return;
 
             const data = await response.json();
-            if (!data.sites || data.sites.length === 0) return;
-
-            // 首页内联只展示最近 3 个公开站点（按创建时间降序），
-            // 完整列表走右下角浮层。
-            const recent = data.sites
+            recentSites = (data.sites || [])
                 .slice()
-                .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-                .slice(0, 3);
-
-            const sitesGrid = document.getElementById('sites-list');
-            const sitesTitle = document.getElementById('sites-title');
-            sitesGrid.innerHTML = recent.map(siteCard).join('');
-
-            sitesGrid.style.display = 'grid';
-            if (sitesTitle) sitesTitle.style.display = 'block';
+                .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+            renderRecent();
         } catch (error) {
             console.error('Failed to load sites:', error);
         }
@@ -168,60 +181,99 @@
         const pagerEl = document.getElementById('sites-panel-pager');
         const prevBtn = document.getElementById('pager-prev');
         const nextBtn = document.getElementById('pager-next');
-        const infoEl = document.getElementById('pager-info');
+        const pagerInput = document.getElementById('pager-input');
+        const pagerTotal = document.getElementById('pager-total');
         if (!entryBtn || !overlay) return;
 
         const PER_PAGE = 5;
-        let allSites = [];
-        let filtered = [];
-        let page = 0, totalPages = 0;
+        let page = 0, totalPages = 1, requestSeq = 0;
 
-        function filter() {
-            var q = (filterInp.value || '').trim().toLowerCase();
-            filtered = q ? allSites.filter(function(s) {
-                return (s.pathid||'').toLowerCase().indexOf(q)>=0 ||
-                    (s.git_url||'').toLowerCase().indexOf(q)>=0 ||
-                    (s.ref||'').toLowerCase().indexOf(q)>=0 ||
-                    (s.provider||'').toLowerCase().indexOf(q)>=0;
-            }) : allSites;
-            page = 0;
-            renderPage();
-        }
-
-        function renderPage() {
-            totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
-            if (page >= totalPages) page = totalPages - 1;
-            var start = page * PER_PAGE;
-            var chunk = filtered.slice(start, start + PER_PAGE);
-            if (chunk.length === 0 && filtered.length === 0) {
+        function renderPage(sites, totalPagesValue) {
+            totalPages = totalPagesValue;
+            if (sites.length === 0) {
                 listEl.innerHTML = '';
                 listEl.style.display = 'none';
                 emptyEl.style.display = 'block';
                 pagerEl.style.display = 'none';
-            } else {
-                emptyEl.style.display = 'none';
-                listEl.style.display = 'block';
-                listEl.innerHTML = '<div class="sites-grid">' + chunk.map(siteCard).join('') + '</div>';
-                prevBtn.disabled = page <= 0;
-                nextBtn.disabled = page >= totalPages - 1;
-                infoEl.textContent = (page+1) + ' / ' + totalPages;
-                pagerEl.style.display = 'flex';
+                return;
             }
+            emptyEl.style.display = 'none';
+            listEl.style.display = 'block';
+            listEl.innerHTML = '<div class="sites-grid">' + sites.map(siteCard).join('') + '</div>';
+            prevBtn.disabled = page <= 0;
+            nextBtn.disabled = page >= totalPages - 1;
+            if (pagerInput) pagerInput.value = String(page + 1);
+            if (pagerTotal) pagerTotal.textContent = String(totalPages);
+            pagerEl.style.display = 'flex';
         }
 
-        prevBtn.addEventListener('click', function(){ if(page>0){page--;renderPage();} });
-        nextBtn.addEventListener('click', function(){ if(page<totalPages-1){page++;renderPage();} });
-        filterInp.addEventListener('input', filter);
+        async function loadPage() {
+            const seq = ++requestSeq;
+            const q = (filterInp.value || '').trim();
+            const params = new URLSearchParams();
+            params.set('limit', String(PER_PAGE));
+            params.set('offset', String(page * PER_PAGE));
+            if (q) params.set('q', q);
+            let data;
+            try {
+                const resp = await fetch('/api/sites?' + params.toString());
+                if (!resp.ok) return;
+                data = await resp.json();
+            } catch (e) {
+                console.error('sites overlay:', e);
+                return;
+            }
+            if (seq !== requestSeq) return;
+            const sites = data.sites || [];
+            const total = typeof data.total === 'number' ? data.total : sites.length;
+            const pages = Math.max(1, Math.ceil(total / PER_PAGE));
+            if (page >= pages) {
+                page = pages - 1;
+                return loadPage();
+            }
+            renderPage(sites, pages);
+        }
+
+        function goToPage(n) {
+            if (n < 1 || n > totalPages || n - 1 === page) return false;
+            page = n - 1;
+            loadPage();
+            return true;
+        }
+
+        function jumpFromInput() {
+            const raw = (pagerInput.value || '').trim();
+            if (!/^\d+$/.test(raw)) return false;
+            const n = parseInt(raw, 10);
+            if (n < 1 || n > totalPages) return false;
+            if (n - 1 !== page) {
+                page = n - 1;
+                loadPage();
+            }
+            return true;
+        }
+
+        prevBtn.addEventListener('click', function(){ if(page>0){page--;loadPage();} });
+        nextBtn.addEventListener('click', function(){ if(page<totalPages-1){page++;loadPage();} });
+        filterInp.addEventListener('input', function(){ page = 0; loadPage(); });
+        if (pagerInput) {
+            pagerInput.addEventListener('input', function(){ jumpFromInput(); });
+            pagerInput.addEventListener('keydown', function(event){
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    if (!jumpFromInput()) pagerInput.value = String(page + 1);
+                }
+            });
+            pagerInput.addEventListener('blur', function(){
+                jumpFromInput();
+                pagerInput.value = String(page + 1);
+            });
+        }
 
         async function open() {
             overlay.style.display = 'flex';
-            try {
-                var resp = await fetch('/api/sites');
-                if (!resp.ok) return;
-                var data = await resp.json();
-                allSites = data.sites || [];
-            } catch(e) { console.error('sites overlay:', e); }
-            filter();
+            page = 0;
+            await loadPage();
         }
 
         function close() { overlay.style.display = 'none'; }
@@ -255,6 +307,11 @@
         initForm();
         if (document.getElementById('sites-list')) {
             loadSites();
+            let resizeTimer;
+            window.addEventListener('resize', () => {
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(renderRecent, 80);
+            });
         }
     });
 })();

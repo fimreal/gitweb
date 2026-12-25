@@ -125,6 +125,10 @@ func main() {
 	})
 
 	reg := registry.New()
+	// 站点记录上限：配置文件未写时 cfg.MaxSites 为 0，registry 保持默认 500。
+	if cfg.MaxSites > 0 {
+		reg.SetMaxSites(cfg.MaxSites)
+	}
 	if stateFile != "" {
 		if err := reg.EnablePersistence(stateFile); err != nil {
 			log.Fatalf("Failed to enable site persistence at %s: %v", stateFile, err)

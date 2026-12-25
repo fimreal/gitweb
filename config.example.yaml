@@ -7,6 +7,11 @@ listen: ":8080"
 # No admin_token: this is a public service. Registration is open.
 # Abuse is bounded by SSRF protection, file-size limits, and cache/timeout caps.
 
+# 站点注册表记录总数上限（含隐藏站点），默认 500。
+# 达到上限后 POST /api/sites 返回 409 且不写入新记录。
+# 仅限制新增，不会删除 state 文件里已有的记录。
+max_sites: 500
+
 cache:
   ttl: 60s
   max_entries: 2048
