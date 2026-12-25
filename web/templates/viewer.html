@@ -302,6 +302,7 @@
     </div>
 
 <script src="/static/js/toast.js"></script>
+<script src="/static/js/visibility.js"></script>
 <script nonce="{{ .Nonce }}">
 (function () {
     const pathID = '{{ .PathID }}';
@@ -786,7 +787,13 @@
         desiredHidden: {{ if .Hidden }}true{{ else }}false{{ end }}
     };
 
+    let visibilityController = null;
+
     function updateInfoHiddenLabel() {
+        if (visibilityController) {
+            visibilityController.updateLabel();
+            return;
+        }
         const hiddenToggle = document.getElementById('info-hidden-toggle');
         const hiddenLabel = document.getElementById('info-hidden-label');
         const hiddenWrap = document.getElementById('info-hidden-wrap');
@@ -813,6 +820,8 @@
         const btn = document.getElementById('site-info-btn');
         if (!btn) return;
         const hiddenToggle = document.getElementById('info-hidden-toggle');
+        const hiddenLabel = document.getElementById('info-hidden-label');
+        const hiddenWrap = document.getElementById('info-hidden-wrap');
         const retryBtn = document.getElementById('info-hidden-retry');
 
         function setSafeGitUrl(value) {
@@ -834,125 +843,16 @@
             }
         }
 
-        function isDefiniteRollbackStatus(status) {
-            // 4xx（408 超时除外）与 500 由服务端明确拒绝或回滚，服务端状态未改；
-            // 网络中断及 408/502/503/504 无法确认请求是否已在服务端落盘。
-            if (status === 408 || status === 502 || status === 503 || status === 504) {
-                return false;
-            }
-            return status >= 400 && status < 600;
-        }
-
-        function syncVisibilityUI() {
-            if (!hiddenToggle) return;
-            if (!siteInfo.hiddenConfirmed) {
-                // 提交结果未知：进入 indeterminate 未确认态，绝不误显为“隐藏”
-                hiddenToggle.checked = true;
-                hiddenToggle.indeterminate = true;
-                hiddenToggle.setAttribute('data-visibility-state', 'unconfirmed');
-            } else {
-                hiddenToggle.indeterminate = false;
-                hiddenToggle.checked = !siteInfo.hidden;
-                hiddenToggle.setAttribute('data-visibility-state', siteInfo.hidden ? 'hidden' : 'public');
-            }
-            updateInfoHiddenLabel();
-        }
-
-        let hiddenSaving = false;
-        let pendingHidden = null;
-
-        async function flushHiddenUpdates() {
-            if (hiddenSaving || !hiddenToggle) return;
-            hiddenSaving = true;
-            hiddenToggle.setAttribute('aria-busy', 'true');
-            updateInfoHiddenLabel();
-            let anySaved = false;
-            let lastError = null;
-            let retriedTarget = null;
-            try {
-                while (pendingHidden !== null) {
-                    const hidden = pendingHidden;
-                    pendingHidden = null;
-                    if (siteInfo.hiddenConfirmed && hidden === siteInfo.hidden) {
-                        lastError = null;
-                        continue;
-                    }
-                    let resp;
-                    try {
-                        resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ hidden })
-                        });
-                    } catch (err) {
-                        // 网络异常/响应中断：请求可能已在服务端落盘，标记结果未知，保留并重发最后一次选择
-                        siteInfo.hiddenConfirmed = false;
-                        lastError = err;
-                        updateInfoHiddenLabel();
-                        if (pendingHidden !== null) {
-                            retriedTarget = null;
-                            continue;
-                        }
-                        if (retriedTarget !== hidden) {
-                            retriedTarget = hidden;
-                            pendingHidden = hidden;
-                            continue;
-                        }
-                        break;
-                    }
-                    const data = await resp.json().catch(() => ({}));
-                    if (!resp.ok) {
-                        const err = new Error(data.error || 'HTTP ' + resp.status);
-                        lastError = err;
-                        if (!isDefiniteRollbackStatus(resp.status)) {
-                            siteInfo.hiddenConfirmed = false;
-                            updateInfoHiddenLabel();
-                            if (pendingHidden !== null) {
-                                retriedTarget = null;
-                                continue;
-                            }
-                            if (retriedTarget !== hidden) {
-                                retriedTarget = hidden;
-                                pendingHidden = hidden;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (pendingHidden !== null) {
-                            retriedTarget = null;
-                            continue;
-                        }
-                        if (siteInfo.hiddenConfirmed) {
-                            siteInfo.desiredHidden = siteInfo.hidden;
-                        }
-                        break;
-                    }
-                    siteInfo.hidden = typeof data.hidden === 'boolean' ? data.hidden : hidden;
-                    siteInfo.hiddenConfirmed = true;
-                    retriedTarget = null;
-                    anySaved = true;
-                    lastError = null;
-                }
-            } finally {
-                hiddenSaving = false;
-                hiddenToggle.removeAttribute('aria-busy');
-            }
-            if (pendingHidden !== null) {
-                flushHiddenUpdates();
-                return;
-            }
-            syncVisibilityUI();
-            if (!siteInfo.hiddenConfirmed) {
-                const reason = lastError ? lastError.message : (currentLang === 'zh' ? '网络异常' : 'Network error');
-                toast.error(currentLang === 'zh'
-                    ? '可见性状态未确认（' + reason + '），请重试'
-                    : 'Visibility status unconfirmed (' + reason + '). Please retry');
-            } else if (lastError) {
-                toast.error(currentLang === 'zh' ? '更新失败: ' + lastError.message : 'Failed: ' + lastError.message);
-            } else if (anySaved) {
-                toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
-            }
-        }
+        visibilityController = window.GitwebVisibility.createVisibilityController({
+            siteInfo,
+            hiddenToggle,
+            hiddenLabel,
+            hiddenWrap,
+            retryBtn,
+            getLang: () => currentLang,
+            toast,
+            fetch: (url, init) => fetch(url, init)
+        });
 
         btn.addEventListener('click', () => {
             setSafeGitUrl(siteInfo.gitUrl);
@@ -975,34 +875,20 @@
             document.getElementById('info-auth').textContent = authTxt;
             document.getElementById('info-created').textContent = siteInfo.createdAt || '—';
             document.getElementById('info-views').textContent = siteInfo.views;
-            if (hiddenToggle) {
-                if (hiddenSaving) {
-                    hiddenToggle.indeterminate = !siteInfo.hiddenConfirmed;
-                    hiddenToggle.checked = siteInfo.hiddenConfirmed ? !siteInfo.desiredHidden : true;
-                    updateInfoHiddenLabel();
-                } else {
-                    syncVisibilityUI();
-                }
-            }
+            visibilityController.syncOnOpen();
             document.getElementById('info-modal').style.display = 'flex';
             closeSettings();
         });
 
         if (hiddenToggle) {
             hiddenToggle.addEventListener('change', () => {
-                hiddenToggle.indeterminate = false;
-                const hidden = !hiddenToggle.checked;
-                siteInfo.desiredHidden = hidden;
-                updateInfoHiddenLabel();
-                pendingHidden = hidden;
-                flushHiddenUpdates();
+                visibilityController.onToggleChange();
             });
         }
 
         if (retryBtn) {
             retryBtn.addEventListener('click', () => {
-                pendingHidden = siteInfo.desiredHidden;
-                flushHiddenUpdates();
+                visibilityController.retry();
             });
         }
 

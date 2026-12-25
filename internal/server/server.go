@@ -179,7 +179,10 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 			return
 		}
 		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error": "authentication required",
+				"code":  "auth_required",
+			})
 			return
 		}
 		redirect := c.Request.URL.RequestURI()
@@ -509,21 +512,41 @@ func (s *Server) handleRefreshSite(c *gin.Context) {
 func (s *Server) handleSetHidden(c *gin.Context) {
 	pathID := c.Param("pathid")
 	var req struct {
-		Hidden bool `json:"hidden"`
+		Hidden *bool `json:"hidden"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := c.ShouldBindJSON(&req); err != nil || req.Hidden == nil {
+		msg := "missing required boolean field: hidden"
+		if err != nil {
+			msg = err.Error()
+		}
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":     msg,
+			"code":      "invalid_request",
+			"unchanged": true,
+		})
 		return
 	}
-	if err := s.registry.SetHidden(pathID, req.Hidden); err != nil {
+	if err := s.registry.SetHidden(pathID, *req.Hidden); err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "site not found"})
+			c.JSON(http.StatusNotFound, gin.H{
+				"error":     "site not found",
+				"code":      "site_not_found",
+				"unchanged": true,
+			})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site visibility"})
+		resp := gin.H{
+			"error":     "failed to save site visibility",
+			"code":      "persist_failed",
+			"unchanged": true,
+		}
+		if site, getErr := s.registry.Get(pathID); getErr == nil {
+			resp["hidden"] = site.Hidden
+		}
+		c.JSON(http.StatusInternalServerError, resp)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"hidden": req.Hidden})
+	c.JSON(http.StatusOK, gin.H{"hidden": *req.Hidden})
 }
 
 func (s *Server) handleGetTree(c *gin.Context) {
