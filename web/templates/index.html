@@ -121,7 +121,11 @@
                  data-en="No sites match your search." data-zh="没有匹配的站点。">No sites match your search.</div>
             <div class="sites-panel-pager" id="sites-panel-pager" style="display:none;">
                 <button class="pager-btn" id="pager-prev" disabled data-en="← Prev" data-zh="← 上页">← Prev</button>
-                <span class="pager-info" id="pager-info">1 / 1</span>
+                <span class="pager-info" id="pager-info">
+                    <input type="text" id="pager-input" class="pager-input" inputmode="numeric" autocomplete="off" value="1"
+                           title="页码" aria-label="页码" data-en-title="Page number" data-zh-title="页码">
+                    <span>/ <span id="pager-total">1</span></span>
+                </span>
                 <button class="pager-btn" id="pager-next" disabled data-en="Next →" data-zh="下页 →">Next →</button>
             </div>
         </div>

@@ -355,8 +355,11 @@ body {
 }
 /* 首页内联「Recent」更紧凑：固定 3 列、卡片更扁 */
 #sites-list.sites-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.6rem;
+}
+@media (min-width: 1100px) {
+    #sites-list.sites-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 #sites-list .site-card { padding: 0.7rem 0.85rem; }
 #sites-list .pathid { font-size: 0.92rem; }
@@ -369,6 +372,7 @@ body {
 .site-card {
     position: relative;
     display: block;
+    min-width: 0;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--r-md);
@@ -568,7 +572,20 @@ pre {
 }
 .pager-btn:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--accent); }
 .pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.pager-info { font-size: 0.929rem; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.pager-info {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 0.929rem; color: var(--secondary); font-variant-numeric: tabular-nums;
+}
+.pager-input {
+    width: 3.2em; padding: 4px 4px; text-align: center;
+    background: var(--input-bg); border: 1px solid var(--border);
+    border-radius: var(--r-sm); color: var(--fg); font-size: 0.929rem;
+    font-variant-numeric: tabular-nums;
+}
+.pager-input:focus {
+    outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }

@@ -95,3 +95,28 @@ func writeConfig(t *testing.T, extra string) string {
 	}
 	return path
 }
+
+func TestMaxSites(t *testing.T) {
+	cfg, err := Load(writeConfig(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxSites != DefaultMaxSites {
+		t.Errorf("default MaxSites = %d, want DefaultMaxSites (%d)", cfg.MaxSites, DefaultMaxSites)
+	}
+	if DefaultMaxSites != 500 {
+		t.Errorf("DefaultMaxSites = %d, want 500", DefaultMaxSites)
+	}
+	cfg, err = Load(writeConfig(t, "max_sites: 3\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxSites != 3 {
+		t.Errorf("MaxSites = %d, want 3", cfg.MaxSites)
+	}
+	for _, bad := range []string{"max_sites: -1\n", "max_sites: abc\n"} {
+		if _, err := Load(writeConfig(t, bad)); err == nil {
+			t.Errorf("%q: expected error, got nil", bad)
+		}
+	}
+}

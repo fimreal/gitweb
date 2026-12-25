@@ -9,10 +9,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// DefaultMaxSites 是站点注册表记录总数的默认上限（含隐藏站点）。
+const DefaultMaxSites = 500
+
 type Config struct {
 	BaseURL  string `yaml:"base_url"`
 	Listen   string `yaml:"listen"`
 	Password string `yaml:"password"` // 可选：若非空则所有页面需登录后才能访问
+	// MaxSites 是站点注册表记录总数上限（含隐藏站点），默认 500。
+	// 达到上限后 POST /api/sites 返回 409 且不写入；仅影响新增，不会删除已有记录。
+	MaxSites int `yaml:"max_sites"`
 	// StateFile 是站点注册表落盘路径，对应命令行 -state / 环境变量 GITWEB_STATE。
 	// 空值（不写这一行、写 ""、或 ${VAR} 未赋值展开成空）一律视为「未配置」，继续向下继承。
 	// config 层刻意不提供关闭持久化的能力：本文件整份会过 os.ExpandEnv，把空串解读成「关掉」
@@ -81,10 +87,17 @@ func Load(path string) (*Config, error) {
 	}
 
 	setDefaults(&cfg)
-	if err := cfg.Fetch.validate(); err != nil {
+	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+func (c Config) validate() error {
+	if c.MaxSites < 1 {
+		return fmt.Errorf("max_sites must be a positive integer: %d", c.MaxSites)
+	}
+	return c.Fetch.validate()
 }
 
 // validate 在配置边界拦截会在运行期拼进 URL 的非法值：
@@ -106,6 +119,9 @@ func (f FetchConfig) validate() error {
 func setDefaults(cfg *Config) {
 	if cfg.Listen == "" {
 		cfg.Listen = ":8080"
+	}
+	if cfg.MaxSites == 0 {
+		cfg.MaxSites = DefaultMaxSites
 	}
 	if cfg.Cache.TTL == 0 {
 		cfg.Cache.TTL = 60 * time.Second

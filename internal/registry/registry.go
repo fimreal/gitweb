@@ -4,15 +4,21 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
+// DefaultMaxSites 是注册表记录总数（含隐藏站点）的默认上限。
+const DefaultMaxSites = 500
+
 var (
-	ErrDuplicatePathID = errors.New("pathid already exists")
-	ErrNotFound        = errors.New("site not found")
+	ErrDuplicatePathID  = errors.New("pathid already exists")
+	ErrNotFound         = errors.New("site not found")
+	ErrSiteLimitReached = errors.New("site limit reached")
 )
 
 type Auth struct {
@@ -39,6 +45,7 @@ type Registry struct {
 	store      Store // nil = 纯内存（New() 默认）；非 nil 时 Register/Remove 原子落盘
 	viewsDirty bool  // 浏览数有未落盘的累加；由 flush goroutine 定时写盘
 	stopCh     chan struct{}
+	maxSites   int // 站点记录总数上限（含隐藏站点）；<=0 视为使用默认值
 	// authOverlay 是请求期凭据覆盖表（pathid → 凭据），由调用方从 config 的 sites[].auth 构建。
 	// 只在站点自身没带凭据时生效，且永不落盘：state 只存路由数据，重启后由启动流程重新灌入。
 	authOverlay map[string]*Auth
@@ -46,8 +53,30 @@ type Registry struct {
 
 func New() *Registry {
 	return &Registry{
-		sites: make(map[string]*Site),
+		sites:    make(map[string]*Site),
+		maxSites: DefaultMaxSites,
 	}
+}
+
+// SetMaxSites 设置站点记录总数上限（含隐藏站点）。n<=0 时回落到默认 500。
+// 仅限制后续 Register；不会删除已加载的记录。
+func (r *Registry) SetMaxSites(n int) {
+	if n <= 0 {
+		n = DefaultMaxSites
+	}
+	r.mu.Lock()
+	r.maxSites = n
+	r.mu.Unlock()
+}
+
+// MaxSites 返回当前站点记录总数上限。
+func (r *Registry) MaxSites() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.maxSites <= 0 {
+		return DefaultMaxSites
+	}
+	return r.maxSites
 }
 
 // EnablePersistence 校验 path 所在目录可写、加载 state 文件到内存（保留各站点 CreatedAt），
@@ -199,6 +228,10 @@ func (r *Registry) Register(gitURL, pathID, ref string, providerType string, aut
 		return nil, ErrDuplicatePathID
 	}
 
+	if limit := r.maxSites; limit > 0 && len(r.sites) >= limit {
+		return nil, fmt.Errorf("%w: maximum %d sites allowed", ErrSiteLimitReached, limit)
+	}
+
 	site := &Site{
 		PathID:    pathID,
 		GitURL:    gitURL,
@@ -285,6 +318,51 @@ func (r *Registry) ListPublic() []*Site {
 		}
 	}
 	return sites
+}
+
+// ListPublicPage 返回公开站点中按创建时间倒序（同时间按 pathid 升序）的一页，
+// 以及匹配查询条件的公开站点总数。query 为空表示不筛选；匹配 pathid / git_url /
+// ref / provider（大小写不敏感）。隐藏站点在分页与计数前即被排除。
+func (r *Registry) ListPublicPage(offset, limit int, query string) ([]*Site, int) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	matched := make([]*Site, 0, len(r.sites))
+	for _, s := range r.sites {
+		if s.Hidden {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(s.PathID), q) &&
+			!strings.Contains(strings.ToLower(s.GitURL), q) &&
+			!strings.Contains(strings.ToLower(s.Ref), q) &&
+			!strings.Contains(strings.ToLower(s.Provider), q) {
+			continue
+		}
+		matched = append(matched, s)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+			return matched[i].CreatedAt.After(matched[j].CreatedAt)
+		}
+		return matched[i].PathID < matched[j].PathID
+	})
+	total := len(matched)
+	if offset < 0 {
+		offset = 0
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if offset >= total {
+		return []*Site{}, total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return matched[offset:end], total
 }
 
 func (r *Registry) Remove(pathID string) error {
