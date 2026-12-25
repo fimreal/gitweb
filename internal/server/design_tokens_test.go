@@ -2,7 +2,9 @@ package server
 
 import (
 	"io/fs"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -192,6 +194,125 @@ func TestColorTokensHaveDarkValues(t *testing.T) {
 	for name := range dark {
 		if _, ok := light[name]; !ok {
 			t.Errorf("%s 只在暗色块定义，多半是拼错了变量名", name)
+		}
+	}
+}
+
+func parseHexRGB(t *testing.T, hex string) (uint8, uint8, uint8) {
+	t.Helper()
+	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 {
+		t.Fatalf("invalid hex color %q", hex)
+	}
+	v, err := strconv.ParseUint(h, 16, 32)
+	if err != nil {
+		t.Fatalf("parse hex color %q: %v", hex, err)
+	}
+	return uint8(v >> 16), uint8((v >> 8) & 0xff), uint8(v & 0xff)
+}
+
+func relativeLuminance(r, g, b uint8) float64 {
+	lin := func(c uint8) float64 {
+		s := float64(c) / 255.0
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+}
+
+func wcagContrast(t *testing.T, fgHex, bgHex string) float64 {
+	t.Helper()
+	fr, fg, fb := parseHexRGB(t, fgHex)
+	br, bg, bb := parseHexRGB(t, bgHex)
+	l1 := relativeLuminance(fr, fg, fb)
+	l2 := relativeLuminance(br, bg, bb)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+// TestDarkThemeOLEDPureBlackTokens 守住暗黑模式纯黑 OLED 规范：
+// 1. 基底 --bg / --surface / --input-bg 必须为 #000000；
+// 2. 抬升表面与边框沿中性灰阶逐级提亮且不含蓝灰偏色；
+// 3. 预览 iframe 白底策略不变（--iframe-bg 仍为 #ffffff）；
+// 4. 主/次/辅助文字与强调色对比度满足 WCAG AA（≥ 4.5:1）。
+func TestDarkThemeOLEDPureBlackTokens(t *testing.T) {
+	src := styleSources(t)["tokens.css"]
+	dark := map[string]string{}
+	for _, m := range reTokenAssign.FindAllStringSubmatch(tokensBlock(t, src, "[data-theme=\"dark\"] {"), -1) {
+		dark[m[1]] = strings.TrimSpace(m[2])
+	}
+
+	for _, key := range []string{"--bg", "--surface", "--input-bg"} {
+		if got := strings.ToLower(dark[key]); got != "#000000" {
+			t.Errorf("dark %s = %q, want #000000 (OLED pure black)", key, got)
+		}
+	}
+	if got := strings.ToLower(dark["--iframe-bg"]); got != "#ffffff" {
+		t.Errorf("dark --iframe-bg = %q, want #ffffff", got)
+	}
+
+	// 中性暗灰阶逐级提亮（避免退回蓝灰 slate 或全黑丢层次）
+	ramp := []string{"--bg", "--code-bg", "--panel-bg", "--card-bg", "--hover-bg", "--border", "--border-strong"}
+	prevLum := -1.0
+	for i, key := range ramp {
+		val, ok := dark[key]
+		if !ok {
+			t.Fatalf("dark block missing %s", key)
+		}
+		r, g, b := parseHexRGB(t, val)
+		if r != g || g != b {
+			t.Errorf("dark %s = %s 不是纯中性灰（R=%d G=%d B=%d）", key, val, r, g, b)
+		}
+		lum := relativeLuminance(r, g, b)
+		if i > 0 && lum <= prevLum {
+			t.Errorf("dark 暗色阶未逐级提亮：%s (%s, L=%.5f) <= %s (L=%.5f)", key, val, lum, ramp[i-1], prevLum)
+		}
+		prevLum = lum
+	}
+
+	// 主/次/辅助文字与强调色在暗色表面上均须满足 WCAG AA（≥ 4.5:1）
+	type pair struct{ fg, bg string }
+	pairs := []pair{
+		{"--fg", "--bg"},
+		{"--fg", "--surface"},
+		{"--fg", "--input-bg"},
+		{"--fg", "--code-bg"},
+		{"--fg", "--panel-bg"},
+		{"--fg", "--card-bg"},
+		{"--fg", "--hover-bg"},
+		{"--secondary", "--bg"},
+		{"--secondary", "--surface"},
+		{"--secondary", "--input-bg"},
+		{"--secondary", "--code-bg"},
+		{"--secondary", "--panel-bg"},
+		{"--secondary", "--card-bg"},
+		{"--secondary", "--hover-bg"},
+		{"--tertiary", "--bg"},
+		{"--tertiary", "--panel-bg"},
+		{"--tertiary", "--card-bg"},
+		{"--accent", "--bg"},
+		{"--accent", "--surface"},
+		{"--accent", "--panel-bg"},
+		{"--accent", "--card-bg"},
+		{"--accent-hover", "--bg"},
+		{"--on-accent", "--accent-solid"},
+		{"--on-accent", "--accent-solid-hover"},
+		{"--success", "--bg"},
+		{"--error", "--bg"},
+		{"--warn", "--bg"},
+	}
+	for _, p := range pairs {
+		ratio := wcagContrast(t, dark[p.fg], dark[p.bg])
+		if ratio < 4.5 {
+			t.Errorf("dark 对比度不达 WCAG AA：%s (%s) on %s (%s) = %.2f:1 (< 4.5:1)",
+				p.fg, dark[p.fg], p.bg, dark[p.bg], ratio)
 		}
 	}
 }

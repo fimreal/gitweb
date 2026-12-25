@@ -88,46 +88,46 @@
 [data-theme="dark"] {
     color-scheme: dark;
 
-    /* 900 作底、800 作面、700 作悬停：三级台阶都在 slate 上 */
-    --bg: #0f172a;
-    --surface: #0f172a;
-    --fg: #e2e8f0;
-    --secondary: #94a3b8;
-    --tertiary: #64748b;
-    --border: #1e293b;
-    --border-strong: #334155;
-    --panel-bg: #1e293b;
-    --hover-bg: #334155;
-    /* 输入框在暗色下比卡片面再暗一档，用「凹进去」而不是「描边」区分字段，
-       否则字段与卡片同色，只剩一条看不见的边框。 */
-    --input-bg: #0f172a;
-    --card-bg: #1e293b;
-    --code-bg: #1e293b;
-    --dialog-backdrop: rgb(0 0 0 / .5);
+    /* 纯黑 OLED 基底，表面与边框沿中性灰阶逐级提亮，取代原先偏蓝灰的 slate 底色 */
+    --bg: #000000;
+    --surface: #000000;
+    --fg: #ededed;
+    --secondary: #a8a8a8;
+    --tertiary: #808080;
+    --border: #262626;
+    --border-strong: #5a5a5a;
+    --panel-bg: #111111;
+    --hover-bg: #1f1f1f;
+    /* 输入框保持纯黑，在卡片/面板内以「凹陷 + 明确边界」区分字段 */
+    --input-bg: #000000;
+    --card-bg: #121212;
+    --code-bg: #0a0a0a;
+    --dialog-backdrop: rgb(0 0 0 / .72);
 
     --accent: #60a5fa;
     --accent-hover: #93c5fd;
-    --accent-solid: #1d4ed8;
-    --accent-solid-hover: #1e40af;
+    --accent-solid: #2563eb;
+    --accent-solid-hover: #1d4ed8;
     --accent-soft: rgba(96, 165, 250, 0.16);
     --on-accent: #ffffff;
     --success: #34d399;
     --error: #f87171;
     --warn: #fbbf24;
     --success-soft: rgba(52, 211, 153, 0.14);
-    --success-border: rgba(52, 211, 153, 0.32);
+    --success-border: rgba(52, 211, 153, 0.34);
     --error-soft: rgba(248, 113, 113, 0.14);
-    --error-border: rgba(248, 113, 113, 0.34);
+    --error-border: rgba(248, 113, 113, 0.36);
     --warn-soft: rgba(251, 191, 36, 0.14);
-    --warn-border: rgba(251, 191, 36, 0.30);
-    --scrim: rgba(2, 6, 23, 0.62);
-    --knob: #f8fafc;
+    --warn-border: rgba(251, 191, 36, 0.34);
+    --scrim: rgba(0, 0, 0, 0.76);
+    --knob: #f5f5f5;
     --iframe-bg: #ffffff; /* 与浅色同值：预览 iframe 刻意不跟主题，见 :root 处注释 */
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.30);
-    --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.32);
-    --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.36);
+    /* 纯黑底上纯黑投影不可见：大浮层补极淡中性外沿，维持弹出层级边界 */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.60);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.72);
+    --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.84), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 /* ---------- 全局基线 ----------
