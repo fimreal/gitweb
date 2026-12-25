@@ -277,7 +277,7 @@
                         <label class="visibility-toggle-inline">
                             <input type="checkbox" id="info-hidden-toggle">
                             <span class="vt-switch"><span class="vt-thumb"></span></span>
-                            <span class="vt-label" id="info-hidden-label"></span>
+                            <span class="vt-label" id="info-hidden-label" data-en="Public (listed in sites)" data-zh="公开（出现在站点列表）"></span>
                         </label>
                     </dd>
                 </div>
@@ -763,16 +763,33 @@
 
         function updateHiddenLabel() {
             if (!hiddenLabel) return;
-            const hidden = hiddenToggle ? hiddenToggle.checked : siteInfo.hidden;
-            if (currentLang === 'zh') {
-                hiddenLabel.textContent = hidden ? '隐藏（仅直链访问）' : '公开（出现在站点列表）';
+            const isPublic = hiddenToggle ? hiddenToggle.checked : !siteInfo.hidden;
+            const publicText = currentLang === 'zh' ? '公开（出现在站点列表）' : 'Public (listed in sites)';
+            const hiddenText = currentLang === 'zh' ? '隐藏（仅直链访问）' : 'Hidden (link only)';
+            hiddenLabel.textContent = isPublic ? publicText : hiddenText;
+        }
+
+        function setSafeGitUrl(value) {
+            const container = document.getElementById('info-giturl');
+            if (!container) return;
+            container.replaceChildren();
+            const raw = typeof value === 'string' ? value.trim() : '';
+            let url;
+            try { url = new URL(raw); } catch (_) { /* show as plain text */ }
+            if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
+                const link = document.createElement('a');
+                link.href = url.href;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.textContent = raw;
+                container.appendChild(link);
             } else {
-                hiddenLabel.textContent = hidden ? 'Hidden (link only)' : 'Public (listed in sites)';
+                container.textContent = raw || '—';
             }
         }
 
         btn.addEventListener('click', () => {
-            document.getElementById('info-giturl').textContent = siteInfo.gitUrl || '—';
+            setSafeGitUrl(siteInfo.gitUrl);
             document.getElementById('info-provider').textContent = siteInfo.provider || '—';
             document.getElementById('info-ref').textContent = siteInfo.ref || '—';
             // 凭据：预置=私有仓库已配置凭据；否则检查浏览器保存状态
@@ -793,7 +810,7 @@
             document.getElementById('info-created').textContent = siteInfo.createdAt || '—';
             document.getElementById('info-views').textContent = siteInfo.views;
             if (hiddenToggle) {
-                hiddenToggle.checked = siteInfo.hidden;
+                hiddenToggle.checked = !siteInfo.hidden;
                 updateHiddenLabel();
             }
             document.getElementById('info-modal').style.display = 'flex';
@@ -802,13 +819,13 @@
 
         if (hiddenToggle) {
             hiddenToggle.addEventListener('change', async () => {
-                const hidden = hiddenToggle.checked;
+                const hidden = !hiddenToggle.checked;
                 updateHiddenLabel();
                 try {
                     const resp = await fetch('/api/sites/' + siteInfo.pathID + '/hidden', {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ hidden: hidden })
+                        body: JSON.stringify({ hidden: !hiddenToggle.checked })
                     });
                     if (!resp.ok) {
                         const data = await resp.json().catch(() => ({}));
@@ -817,7 +834,7 @@
                     siteInfo.hidden = hidden;
                     toast.success(currentLang === 'zh' ? '已更新' : 'Updated');
                 } catch (err) {
-                    hiddenToggle.checked = siteInfo.hidden;
+                    hiddenToggle.checked = !siteInfo.hidden;
                     updateHiddenLabel();
                     toast.error(currentLang === 'zh' ? '更新失败: ' + err.message : 'Failed: ' + err.message);
                 }
@@ -1978,11 +1995,14 @@
         const handles = Array.isArray(handle) ? handle : [handle];
         let dragging = false, startX = 0, startY = 0, ox = 0, oy = 0, moved = false;
         let lastX = 0, lastY = 0, lastEdge = null, lastDist = Infinity;
+        const dragThreshold = Number.isFinite(opts.dragThreshold) ? opts.dragThreshold : 4;
+        let dragOriginX = 0, dragOriginY = 0;
 
         const down = (clientX, clientY, e) => {
             if (opts.ignoreOn && opts.ignoreOn(e)) return;
             dragging = true; moved = false;
             startX = clientX; startY = clientY;
+            dragOriginX = clientX; dragOriginY = clientY;
             const r = el.getBoundingClientRect();
             ox = clientX - r.left; oy = clientY - r.top;
             el.classList.add('dragging');
@@ -1991,10 +2011,12 @@
         const move = (clientX, clientY) => {
             if (!dragging) return;
             const dx = clientX - startX, dy = clientY - startY;
-            if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+            if (!moved && Math.hypot(dx, dy) < dragThreshold) return;
+            if (!moved) { dragOriginX = startX + Math.sign(dx) * dragThreshold; dragOriginY = startY + Math.sign(dy) * dragThreshold; }
+            moved = true;
             const w = el.offsetWidth, h = el.offsetHeight;
             const vw = vvW(), vh = vvH();
-            let x = clientX - ox, y = clientY - oy;
+            let x = clientX - (ox + dragOriginX - startX), y = clientY - (oy + dragOriginY - startY);
             if (opts.allowOverflow) {
                 // 允许部分超出视口（贴边半隐入），但仍保留至少一部分可见
                 x = Math.max(-w + 16, Math.min(x, vw - 16));
@@ -2891,6 +2913,7 @@
         // 拖动中只跟手移动，不加 snapped class（避免 scale/圆角突变）；
         // 松手时判断是否贴近边缘，是则平滑滑入半隐入位（带缓动 + scale + 圆角过渡）。
         const dockDrag = makeDraggable(win, minDock, {
+            dragThreshold: 14,
             allowOverflow: true,
             onStart: () => {
                 // 拖动开始：脱离吸附态，恢复全尺寸（用户把浮岛"拿起来"了）

@@ -494,6 +494,10 @@ body {
     border-radius: 50%;
     resize: none;
     cursor: grab;
+    /* iOS Safari tap highlight can appear as a tinted bar on the snapped island. */
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+    user-select: none;
     /* 形变由 FLIP 接管，这里不声明形变动画；仅留柔和的交互态过渡 */
     transition: box-shadow 0.28s var(--ease-apple), background 0.28s var(--ease-apple),
                 border-radius 0.28s var(--ease-apple), transform 0.26s var(--ease-snap);
