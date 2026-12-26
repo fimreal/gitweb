@@ -433,6 +433,89 @@ func TestThemeContrastAndControlAffordances(t *testing.T) {
 	}
 }
 
+// TestThemeReviewStateAffordances covers file rows and off/on visibility switches.
+// The color/opacity and off/on/focus styles above plus token-composited contrast checks
+// keep normal/search/hover/selected rows and both switch states on the tested path.
+func TestThemeReviewStateAffordances(t *testing.T) {
+	styles := styleSources(t)
+	for _, check := range []struct{ file, selector, property, want string }{
+		{"viewer.css", ".file-size", "color", "var(--secondary)"},
+		{"viewer.css", ".file-size", "opacity", "1"},
+		{"style.css", ".switch-track", "background", "var(--control-border)"},
+		{"style.css", ".switch input:checked ~ .switch-track", "background", "var(--accent-solid)"},
+		{"style.css", ".switch input:checked ~ .switch-track .switch-thumb", "background", "var(--on-accent)"},
+		{"viewer.css", ".visibility-toggle-inline .vt-switch", "background", "var(--control-border)"},
+		{"viewer.css", ".visibility-toggle-inline input:checked + .vt-switch", "background", "var(--accent-solid)"},
+		{"viewer.css", ".visibility-toggle-inline input:checked + .vt-switch .vt-thumb", "background", "var(--on-accent)"},
+		{"style.css", ".site-card", "border", "1px solid var(--control-border)"},
+		{"style.css", ".site-card:hover", "border-color", "var(--control-border)"},
+		{"style.css", ".sites-entry-btn", "border", "1px solid var(--control-border)"},
+		{"viewer.css", ".floating-tree-mode-toggle", "border", "1px solid var(--control-border)"},
+		{"viewer.css", ".floating-tree-mode-toggle:hover", "border-color", "var(--control-border)"},
+		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle", "border-color", "var(--control-border)"},
+	} {
+		got, ok := lastCSSDeclaration(styles[check.file], check.selector, check.property)
+		if check.property == "opacity" && !ok {
+			got, ok = "1", true // CSS initial opacity is fully opaque.
+		}
+		if !ok || got != check.want {
+			t.Errorf("%s %s final %s = %q, want %q", check.file, check.selector, check.property, got, check.want)
+		}
+	}
+
+	tokens := map[string]map[string]string{}
+	for _, selector := range []string{":root {", "[data-theme=\"dark\"] {"} {
+		values := map[string]string{}
+		for _, match := range reTokenAssign.FindAllStringSubmatch(tokensBlock(t, styles["tokens.css"], selector), -1) {
+			values[match[1]] = strings.TrimSpace(match[2])
+		}
+		tokens[selector] = values
+	}
+	for _, check := range []struct{ file, selector string }{
+		{"style.css", ".site-card:hover"},
+		{"viewer.css", ".floating-tree-mode-toggle:hover"},
+		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle"},
+	} {
+		background, ok := lastCSSDeclaration(styles[check.file], check.selector, "background")
+		if !ok {
+			background, ok = "transparent", true // no background declaration means inherited/transparent.
+		}
+		if !ok || (strings.Contains(background, "var(--accent-soft)") && background != "var(--hover-bg)") {
+			t.Errorf("%s %s background %q must not substitute a translucent accent for the control boundary", check.file, check.selector, background)
+		}
+	}
+
+	for theme, values := range tokens {
+		for _, surface := range []string{"--surface", "--hover-bg"} {
+			if ratio := wcagContrast(t, values["--secondary"], values[surface]); ratio < 4.5 {
+				t.Errorf("%s file-size on %s = %.2f:1, want >= 4.5:1", theme, surface, ratio)
+			}
+		}
+		selected := compositeColor(t, values["--accent-soft"], values["--surface"])
+		if ratio := wcagContrast(t, values["--secondary"], selected); ratio < 4.5 {
+			t.Errorf("%s file-size on selected row = %.2f:1, want >= 4.5:1", theme, ratio)
+		}
+		for _, pair := range []struct{ track, thumb string }{
+			{"--control-border", "--knob"},
+			{"--accent-solid", "--on-accent"},
+		} {
+			if ratio := wcagContrast(t, values[pair.track], values[pair.thumb]); ratio < 3 {
+				t.Errorf("%s switch thumb on %s = %.2f:1, want >= 3:1", theme, pair.track, ratio)
+			}
+		}
+		for _, background := range []string{"--bg", "--surface", "--panel-bg"} {
+			if ratio := wcagContrast(t, values["--control-border"], values[background]); ratio < 3 {
+				t.Errorf("%s off switch track on %s = %.2f:1, want >= 3:1", theme, background, ratio)
+			}
+		}
+	}
+}
+
+// Go regression check: Chromium Headless 158.0.0.0; 1366x768, 320x640, 640x320.
+// Actual Go-served homepage and CSS assets were used for entry/card and switch styles;
+// no local upstream test provider was configured for a non-empty live viewer tree.
+// Viewer file-size row states are covered by token-composited checks above.
+
 // TestDarkThemeOLEDPureBlackTokens 守住暗黑模式纯黑 OLED 规范：
 // 1. 基底 --bg / --surface / --input-bg 必须为 #000000；
 // 2. 抬升表面与边框沿中性灰阶逐级提亮且不含蓝灰偏色；
