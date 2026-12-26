@@ -247,8 +247,9 @@ body {
 .settings-trigger {
     width: 34px; height: 34px;
     display: flex; align-items: center; justify-content: center;
-    border: 1px solid var(--control-border);
-    background: transparent;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
     color: var(--secondary);
     border-radius: var(--r-sm);
     cursor: pointer;
@@ -639,7 +640,7 @@ body {
 /* Header controls use a low-contrast segmented tab surface. */
 .floating-tree-titlebar {
     padding: 8px 12px;
-    background: var(--panel-bg);
+    background: var(--surface);
     border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
@@ -859,7 +860,7 @@ body {
     padding: 8px 8px 8px 12px;
     background: var(--bg);
     color: var(--fg);
-    border: 1px solid var(--control-border);
+    border: 1px solid var(--border);
     border-radius: var(--r-pill);
     box-shadow: var(--shadow-md);
     font-size: 0.893rem;
@@ -959,7 +960,14 @@ body {
 .floating-tree-window.docked .floating-tree-titlebar {
     background: var(--panel-bg);
 }
-.floating-tree-window.docked .floating-tree-titlebar h3 { font-size: 0.929rem; }
+.floating-tree-tab.is-active .ft-tab-icon { color: var(--accent); }
+.floating-tree-window { container-type: inline-size; }
+@container (max-width: 312px) {
+    .floating-tree-tab span { display: none; }
+    .floating-tree-titlebar { padding-inline: 8px; gap: 4px; }
+    .floating-tree-titlebar .floating-tree-tab { padding-inline: 4px; }
+    .floating-tree-titlebar .floating-tree-controls { gap: 0; }
+}
 
 /* 左停靠：贴左缘，从 header 下方到底部全高，右侧可拖拽调宽。
    用 height 而非 top+bottom 双定位：iOS Safari 在地址栏收缩/展开时
@@ -1299,7 +1307,7 @@ body {
 }
 .pagination button {
     background: var(--bg);
-    border: 1px solid var(--control-border);
+    border: 1px solid var(--border);
     color: var(--fg);
     padding: 4px 16px;
     border-radius: var(--r-sm);
@@ -1312,8 +1320,9 @@ body {
 .reading-bar:not(:empty) {
     position: absolute;
     z-index: 20;
-    left: calc(max(var(--reading-left, 0px), env(safe-area-inset-left, 0px)) + (100% - max(var(--reading-left, 0px), env(safe-area-inset-left, 0px)) - max(var(--reading-right, 0px), env(safe-area-inset-right, 0px))) / 2);
-    transform: translateX(-50%);
+    left: max(var(--reading-left, 0px), env(safe-area-inset-left, 0px));
+    right: max(var(--reading-right, 0px), env(safe-area-inset-right, 0px));
+    container-type: inline-size;
     bottom: calc(var(--reading-bottom, 0px) + env(safe-area-inset-bottom, 0px) + 16px);
     display: flex;
     justify-content: center;
@@ -1326,7 +1335,9 @@ body {
     justify-content: center;
     gap: 4px;
     width: fit-content;
-    max-width: calc(100vw - 16px);
+    max-width: calc(100% - 8px);
+    overflow-x: auto;
+    justify-content: safe center;
     padding: 4px 8px;
     border: 1px solid var(--border);
     border-radius: var(--r-pill);
@@ -1355,12 +1366,25 @@ body {
     min-height: 28px;
     padding-inline: 4px;
     text-align: center;
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-sm);
     background: var(--input-bg);
     font-variant-numeric: tabular-nums;
 }
-.reading-controls .pagination-page { font-variant-numeric: tabular-nums; }
+.reading-controls input:focus { border-color: transparent; }
+.reading-controls button:focus-visible { outline-offset: 2px; }
+.reading-controls .reading-page-size { color: var(--secondary); }
+.reading-controls .pagination-page { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.reading-controls button:first-child::before { content: '‹ '; }
+.reading-controls button:nth-child(3)::after { content: ' ›'; }
+@container (max-width: 420px) {
+    .reading-controls button { padding-inline: 4px; min-width: 32px; }
+    .reading-controls button span { display: none; }
+    .reading-controls { font-size: .9rem; }
+}
+@media (pointer: coarse) {
+    .reading-controls button, .reading-controls input { min-height: 44px; }
+}
 .reading-divider { width: 1px; height: 20px; flex: 0 0 1px; background: var(--border); }
 .floating-tree-outline-controls .reading-controls {
     border-color: transparent;
@@ -1396,6 +1420,8 @@ body {
     border-radius: var(--r-sm);
     padding: 8px 12px;
 }
+.viewer-reading-dialog button { border-color: var(--border); cursor: pointer; }
+.viewer-reading-dialog button[value="save"] { background: var(--accent-solid); color: var(--on-accent); }
 .viewer-reading-dialog input:focus-visible, .viewer-reading-dialog button:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 0;
@@ -1412,7 +1438,7 @@ body {
     .reading-controls { gap: 0px; padding: 4px 4px; }
     .reading-controls button { padding-inline: 8px; }
     .reading-controls input { width: 3em; padding-inline: 0px; }
-    .reading-controls .reading-page-size { display: none; }
+    .reading-controls .reading-page-size { padding-inline: 4px; }
     .viewer-toc-item { font-size: .85rem; }
     .reading-controls .pagination-page { font-size: .85rem; }
 }
@@ -1574,7 +1600,7 @@ body {
 .auth-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .auth-actions button {
     padding: 8px 16px;
-    border: 1px solid var(--control-border);
+    border: 1px solid var(--border);
     border-radius: var(--r-sm);
     background: var(--bg);
     color: var(--fg);

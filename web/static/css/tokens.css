@@ -97,7 +97,7 @@
     --accent: #7bb2ff;
     --accent-hover: #a8ccff;
     --accent-solid: #2b65e0;
-    --accent-solid-hover: #2b65e0;
+    --accent-solid-hover: #2460cc;
     --accent-soft: rgba(123, 178, 255, 0.08);
     --on-accent: #ffffff;
     --success: #6ee7b7;
@@ -120,6 +120,11 @@
     --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.28), 0 2px 4px rgba(0, 0, 0, 0.16);
     --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.36), 0 4px 10px rgba(0, 0, 0, 0.2);
     --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.48), 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+button:focus-visible, a:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
 }
 
 button,

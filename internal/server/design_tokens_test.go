@@ -365,6 +365,13 @@ func TestThemeContrastAndControlAffordances(t *testing.T) {
 	}
 	for _, check := range []struct{ file, selector string }{
 		{"viewer.css", ".auth-modal-card"},
+		{"style.css", ".pager-btn"},
+		{"style.css", ".icon-btn"},
+		{"viewer.css", ".settings-trigger"},
+		{"viewer.css", ".floating-tree-window"},
+		{"viewer.css", ".reading-controls"},
+		{"viewer.css", ".pagination button"},
+		{"viewer.css", ".auth-actions button"},
 	} {
 		value, found := lastCSSDeclaration(styles[check.file], check.selector, "border")
 		if !found || !strings.Contains(value, "var(--border)") {
@@ -377,15 +384,29 @@ func TestThemeContrastAndControlAffordances(t *testing.T) {
 		}
 	}
 	for _, check := range []struct{ file, selector string }{
-		{"style.css", ".pager-btn"},
+		{"style.css", ".input-wrapper"},
 		{"style.css", ".pager-input"},
 		{"style.css", ".sites-panel-search .main-input"},
-		{"viewer.css", ".pagination button"},
-		{"viewer.css", ".auth-actions button"},
+		{"viewer.css", ".reading-controls input"},
 	} {
 		value, found := lastCSSDeclaration(styles[check.file], check.selector, "border")
 		if !found || !strings.Contains(value, "var(--control-border)") {
 			t.Errorf("%s %s final border is %q, want --control-border", check.file, check.selector, value)
+		}
+	}
+	if strings.Contains(styles["style.css"], ".input-card:has(") {
+		t.Error("duplicate home focus ring")
+	}
+	for _, field := range []struct{ file, selector string }{
+		{"style.css", ".input-wrapper:has(.main-input:focus)"}, {"style.css", ".compact-input:focus-visible"},
+		{"style.css", ".sites-panel-search .main-input:focus-visible"}, {"style.css", ".pager-input:focus-visible"},
+		{"viewer.css", ".ft-search-input:focus-visible"}, {"viewer.css", ".auth-form input:focus-visible"},
+		{"templates/login.html", `.login-form input[type="password"]:focus-visible`},
+	} {
+		for property, want := range map[string]string{"border-color": "transparent", "outline-offset": "0", "outline": "2px solid var(--focus-ring)"} {
+			if got, _ := lastCSSDeclaration(styles[field.file], field.selector, property); got != want {
+				t.Errorf("%s %s = %s; want %s", field.selector, property, got, want)
+			}
 		}
 	}
 	loginPlaceholder, ok := lastCSSDeclaration(styles["templates/login.html"], `.login-form input[type="password"]::placeholder`, "color")
@@ -538,8 +559,13 @@ func TestDarkThemeSoftGraphiteTokens(t *testing.T) {
 			t.Errorf("dark %s must retain a visible graphite surface", key)
 		}
 	}
-	if dark["--accent-solid-hover"] != "#2b65e0" {
-		t.Errorf("dark --accent-solid-hover = %s, want an AA-safe solid accent", dark["--accent-solid-hover"])
+	previous := 0.0
+	for _, key := range []string{"--input-bg", "--code-bg", "--bg", "--panel-bg", "--surface", "--hover-bg"} {
+		level := relativeLuminance(parseHexRGB(t, dark[key]))
+		if level <= previous {
+			t.Errorf("graphite luminance ramp broken at %s", key)
+		}
+		previous = level
 	}
 
 	for _, pair := range []struct{ fg, bg string }{

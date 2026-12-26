@@ -11,12 +11,12 @@
     <div class="floating-tree-window" id="floating-tree-window">
         <div class="floating-tree-titlebar" id="floating-tree-titlebar">
             <div class="floating-tree-tabs" role="tablist" aria-label="File navigation" data-en-aria="File navigation" data-zh-aria="文件导航">
-                <button class="floating-tree-tab is-active" id="tree-files-tab" type="button" role="tab"
+                <button class="floating-tree-tab is-active" id="tree-files-tab" type="button" role="tab" aria-label="Files" data-en-aria="Files" data-zh-aria="文件列表"
                         aria-selected="true" aria-controls="floating-tree-content" tabindex="0">
                     <svg class="ft-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                     <span data-en="Files" data-zh="文件列表">文件列表</span>
                 </button>
-                <button class="floating-tree-tab" id="tree-outline-tab" type="button" role="tab"
+                <button class="floating-tree-tab" id="tree-outline-tab" type="button" role="tab" aria-label="Outline" data-en-aria="Outline" data-zh-aria="大纲视图"
                         aria-selected="false" aria-controls="floating-tree-outline" tabindex="-1">
                     <svg class="ft-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M4 12h16M4 18h7"/></svg>
                     <span data-en="Outline" data-zh="大纲视图">大纲视图</span>
@@ -1922,11 +1922,15 @@
         const bar = document.getElementById('reading-bar');
         const footer = document.getElementById('floating-tree-outline-controls');
         const main = document.querySelector('.main-content');
-        if (footer) footer.replaceChildren();
-        if (bar) bar.replaceChildren();
-        const target = treeMode === 'toc' ? footer : bar;
-        if (target && outlineControls) target.append(outlineControls);
-        if (main) main.classList.toggle('has-reading-controls', Boolean(outlineControls && treeMode === 'files'));
+        const inPanel = treeMode === 'toc' && !document.getElementById('floating-tree-window').classList.contains('minimized');
+        const target = inPanel ? footer : bar;
+        if (!outlineControls) {
+            footer.replaceChildren();
+            bar.replaceChildren();
+        } else if (outlineControls.parentNode !== target) {
+            target.append(outlineControls);
+        }
+        main.classList.toggle('has-reading-controls', Boolean(outlineControls && !inPanel));
     }
 
     function mountReadingControls(controls) {
@@ -1941,7 +1945,6 @@
     }
 
     function clearReadingChrome() {
-        document.querySelector('.main-content')?.classList.remove('has-reading-controls');
         outlineControls = null;
         outlineToc = null;
         outlineEntries = [];
@@ -1983,6 +1986,12 @@
         const outlineTab = document.getElementById('tree-outline-tab');
         if (!filesTab || !outlineTab) return;
         updateTreeModeUI();
+        let minimized = false;
+        new MutationObserver(() => {
+            const current = document.getElementById('floating-tree-window').classList.contains('minimized');
+            if (current !== minimized) placeReadingControls();
+            minimized = current;
+        }).observe(document.getElementById('floating-tree-window'), { attributes: true, attributeFilter: ['class'] });
         const tabs = [filesTab, outlineTab];
         tabs.forEach((tab, index) => {
             tab.addEventListener('click', event => { event.stopPropagation(); setTreeMode(tab === outlineTab ? 'toc' : 'files', true); });
@@ -2076,11 +2085,22 @@
                 const controls = document.createElement('nav');
                 controls.className = 'reading-controls';
                 setReadingLabel(controls, 'Page navigation', '分页导航', true);
-                const previous = document.createElement('button'); previous.type = 'button'; previous.disabled = page === 1; setReadingLabel(previous, 'Prev', '上一页');
+                function pageButton(en, zh) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    setReadingLabel(button, en, zh, true);
+                    const text = document.createElement('span');
+                    setReadingLabel(text, en, zh);
+                    button.append(text);
+                    return button;
+                }
+                const previous = pageButton('Prev', '上一页');
+                previous.disabled = page === 1;
                 const label = document.createElement('label'); label.className = 'pagination-page';
                 const input = document.createElement('input'); input.type = 'text'; input.inputMode = 'numeric'; input.value = page; setReadingLabel(input, 'Page number', '页码', true);
                 const count = document.createElement('span'); count.textContent = '/ ' + total; label.append(input, count);
-                const next = document.createElement('button'); next.type = 'button'; next.disabled = page === total; setReadingLabel(next, 'Next', '下一页');
+                const next = pageButton('Next', '下一页');
+                next.disabled = page === total;
                 const sizeBtn = document.createElement('button'); sizeBtn.type = 'button'; sizeBtn.className = 'reading-page-size';
                 setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');
                 sizeBtn.addEventListener('click', () => openPageSizeDialog(sizeBtn));
@@ -2709,7 +2729,7 @@
             }
         }
         // 停靠时给主内容区与底部阅读栏让位：CSS 变量挂到 .main-content，
-        // 同时作用于 #content-area 的 padding 与 #reading-bar 的 margin，防止停靠面板遮挡正文和分页/目录栏。
+        // 同时作用于 #content-area 的 padding 与 #reading-bar 的定位，防止停靠面板遮挡正文和分页/目录栏。
         function applyContentInset(side) {
             if (!insetHost) return;
             clearContentInset();

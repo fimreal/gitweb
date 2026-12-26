@@ -10,10 +10,7 @@ import (
 // TestViewerContentsAndPaginationContracts 守住 QEST-276 目录收纳与文本分页的
 // 前端静态契约，并作为 320px 窄屏/横竖屏布局的自动化回归基线（人工验收清单见
 // docs/quality-gate.md）：
-// 1. 目录默认收起、只在有标题时出现、可键盘 Escape 关闭；
-// 2. 目录弹层在阅读栏上方展开，受视口安全区与高度约束，不遮挡正文与底部停靠列表；
-// 3. 分页控件具备上一页/下一页禁用边界、页码校验、每页行数 1~5000 校验；
-// 4. 窄屏：<360px 隐藏标题文字、<=420px 压缩分页与目录控件、阅读栏扣除安全区。
+// 多页分页仅在文件列表模式或面板最小化时悬浮；大纲入口仅在面板内。
 func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	tpl, err := web.Templates.ReadFile("templates/viewer.html")
 	if err != nil {
@@ -66,7 +63,9 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		".viewer-toc-inline > summary { display: none; }",
 		".floating-tree-outline-list {",
 		"overscroll-behavior: contain;",
-		"max-width: calc(100vw - 16px);",
+		"max-width: calc(100% - 8px);",
+		".main-content.has-reading-controls .content-area {",
+		".floating-tree-tab span { display: none; }",
 		".reading-bar:not(:empty) {",
 		"pointer-events: none;",
 		".reading-controls {",
@@ -80,6 +79,11 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css 缺少目录/分页/窄屏契约 %q", want)
+		}
+	}
+	for property, expected := range map[string]string{"position": "absolute", "pointer-events": "none", "background": "", "border-top": ""} {
+		if value, _ := lastCSSDeclaration(css, ".reading-bar:not(:empty)", property); value != expected {
+			t.Errorf("reading bar %s = %s, want %s", property, value, expected)
 		}
 	}
 	for _, banned := range []string{".reading-controls.collapsed", ".reading-collapse", ".reading-bar:not(:empty) { margin-inline:"} {
