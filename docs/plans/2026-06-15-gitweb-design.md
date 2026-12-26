@@ -276,13 +276,14 @@ internal/server ── Gin 路由、认证/会话、文件响应、流式转发�
 **总体约束**：零构建、无 npm/框架/外链 CDN；模板与静态资源全部 `go:embed`；`web/embed.go` 中 `LoadTemplates` 统一 ParseFS，模板文件名（不含目录）不得重名（`web/embed_test.go` 守卫）。公共片段：`templates/partials/head.html`（charset、`viewport-fit=cover`、`tokens.css`、`theme.js`）、`controls.html`（主题/语言按钮，仅首页与登录页）。
 
 - **设计变量**：`web/static/css/tokens.css` 是唯一颜色/圆角/阴影/字体变量定义处；`style.css`/`viewer.css`/`toast.css` 只消费不定义。`internal/server/design_tokens_test.go` 守卫：tokens 外禁止色号与变量定义、禁 `backdrop-filter`/`--glass-*`、禁 `:root:not(` 双写、禁 px 字号、消费变量必须已定义、浅色颜色变量在暗色块必须有值。基准字号 1rem=14px；主题只保留 `[data-theme="dark"]` 机制（`theme.js` 负责跟随系统/浅色/深色，`localStorage` 共享 `theme` 键，页面首帧前执行）。
+- **柔纸面 / 深石墨**：按画布、抬升、代码、面板、悬停区分表面；容器用发丝边与阴影，字段和开关用高对比控件边。首页胶囊直接落在画布上，字段聚焦边框透明、2px 单环无偏移；预览 iframe 保持白底。
 - **页面**：
   - 首页 `index.html` + `app.js`：注册表单（Git URL、可选 pathid/ref/hidden）、最近 3 个公开站点卡片、右下角站点列表浮层（按 pathid/git_url/ref/provider 搜索、每页 5 条翻页、打开时请求 `/api/sites`）、简介折叠区、主题/语言按钮。
   - viewer `viewer.html`：共 3188 行，内联脚本约 2.9k 行（截至核对 commit 未拆分为 `static/js/viewer/`）；使用 `viewer.css` + `toast.css` + `toast.js`（`theme.js` 经 head 片段加载）。
   - login `login.html`：站点密码表单；error `error.html`：错误页；embed `embed.html`：独立分享页（仅标题带 + 正文，无 viewer chrome）。
 - **viewer 文件树与布局**：
   - 文件树面板 `#floating-tree-window`：可拖拽标题栏、可原生 resize、单击 `-` 缩小为 48px 浮岛并支持边缘吸附（`SNAP_DIST=12`）。首次访问默认缩为迷你浮岛并弹引导气泡（`localStorage` 键 `gitweb_dock_bubble_seen`）；用户手动展开后写入 `gitweb_tree_start_expanded=1`，后续默认展开。位置/尺寸/停靠方向/尺寸/状态持久化在 `localStorage` 的 `gitweb_viewer_pos`（含 `dockSide`、`dockAutoFrom`、`dockOrigin`、`landscapeDockSide`、`dockW`/`dockH`、`winLeft/winTop/winWidth/winHeight`）。
-  - 停靠：双击标题栏或双击文件项切换停靠/取消停靠；停靠态标题栏按钮可展开左/底/右菜单；停靠边缘（桌面 24px/触屏 32px 热区）拖拽调整宽高，尺寸存 `--dock-w`/`--dock-h`。默认方向由 `defaultDockSideForViewport()` 决定：`prefersBottomDock()` 为真（`vvH() > vvW()` 竖屏，或 `vvW() < 480px` 极窄屏）时停靠底部；否则恢复上次横屏侧栏方向 `landscapeDockSide`（left/right），无记录时左侧。`--reading-left/right/bottom` 挂在 `.main-content`（缺省回退 `#content-area`），同时给 `#content-area` padding 与 `#reading-bar` margin 让位；`--reading-left/right` 通过 `max(var(...), env(safe-area-inset-*))` 合并安全区，停靠面板 CSS 对左/右/底侧也加安全区 padding 与视口上限。header 高度由 `ResizeObserver` 同步到 `--header-h`，侧栏顶部跟随 header 收起（`head-hidden` 镜像到 `<html>`）。
+  - 停靠：双击标题栏或双击文件项切换停靠/取消停靠；停靠态标题栏按钮可展开左/底/右菜单；停靠边缘（桌面 24px/触屏 32px 热区）拖拽调整宽高，尺寸存 `--dock-w`/`--dock-h`。默认方向由 `defaultDockSideForViewport()` 决定：`prefersBottomDock()` 为真（`vvH() > vvW()` 竖屏，或 `vvW() < 480px` 极窄屏）时停靠底部；否则恢复上次横屏侧栏方向 `landscapeDockSide`（left/right），无记录时左侧。`--reading-left/right/bottom` 挂在 `.main-content`（缺省回退 `#content-area`），同时给 `#content-area` padding 与 `#reading-bar` 定位 让位；`--reading-left/right` 通过 `max(var(...), env(safe-area-inset-*))` 合并安全区，停靠面板 CSS 对左/右/底侧也加安全区 padding 与视口上限。header 高度由 `ResizeObserver` 同步到 `--header-h`，侧栏顶部跟随 header 收起（`head-hidden` 镜像到 `<html>`）。
   - 横竖屏/视口变化收敛：`initFloatingTree` 内统一入口 `reconcileViewportLayout(isInit)` 监听 `orientationchange`、`resize`、`visualViewport.resize` 与 `screen.orientation.change`（`orientationchange` 额外延迟 150ms/350ms 再收敛）。它按三态处理：迷你浮岛经 `clampMinimizedIsland()` 钳制在可视区；停靠态在竖屏/窄屏与横屏之间切换时自动从 side 改底部（记录 `dockAutoFrom`）或从底部恢复原侧栏（`restoredAuto`/`landscapeDockSide`），并清理残留内联定位/尺寸/transform（`clearWindowInlineGeometry()`）、`clampDockSize()`、重设让位变量；展开浮窗经 `clampFloatingWindow()` 钳制尺寸与坐标（被动钳制通过 `suppressResizeSaveForFrame`/`lastClampedSize` 避免覆盖用户保存尺寸）。
   - 文件搜索：输入框 `#tree-search` 默认折叠（`data-open="false"` + `inert`），点标题栏放大镜展开；按路径不区分大小写过滤，匹配片段高亮，`Esc` 清空查询回到树；折叠同时清空查询；所有布局默认收起。
   - 分支下拉：`#branch-trigger` 点击懒加载 `/api/sites/<pathid>/branches`，选中后临时切换 `currentRef`（不写 state）、清空前端内容缓存并重拉树。
@@ -292,7 +293,7 @@ internal/server ── Gin 路由、认证/会话、文件响应、流式转发�
   - 类型分派：`.html`/`.htm` 用 `fetch` 获取文本后以 `srcdoc` 写入 `<iframe sandbox="allow-same-origin">`（**不加 `allow-scripts`**），并提示“在新标签页打开/查看源码”；图片直接 `<img src>`；其它文本请求 `&preview=auto&per_page=<linesPerPage>`：小文件返回 HTML 片段，长文件返回 `X-Gitweb-Text-Page: 1` 的分页 JSON；源码模式请求 `&preview=source&per_page=<linesPerPage>`。
   - 读取进度：顶部进度条 `#top-progress` 对可流式响应按真实 `Content-Length` 比例推进，无法取得长度或需整体渲染时使用渐近缓动到 80% 并在结束消失。
   - 凭据弹窗 `#auth-modal`：`401` 自动弹出或设置菜单手动打开；支持 token 与用户名/密码；默认存 `sessionStorage`（键 `gitweb_auth_<pathid>`），勾选“保存到浏览器（7 天）”存 `localStorage`（键 `gitweb_auth_saved_<pathid>`，带 `expiresAt`）并同时在 `localStorage`/cookie 中保留；同时写 `gitweb_repo_auth_<pathid>` base64 cookie（`path=/; SameSite=Lax`，https 时 `Secure`；会话 cookie 4 小时、持久 7 天）；清除凭据同时清两处存储与 cookie。
-- **分页与目录 UI 规格**：详见 §8；关键实现为 `createContents`/`renderTextWithPagination`/`renderToc`/`jumpToLine`（`viewer.html:1762-1934`）、`initFloatingTree`/`reconcileViewportLayout`（`viewer.html:2046-3010`）。
+- **分页与大纲 UI 规格**：详见 §8；关键实现为 `createContents`/`renderTextWithPagination`/`renderToc`/`jumpToLine`、双 Tab 的 `initTreeModeToggle`/`setTreeMode`，以及 `initFloatingTree`/`reconcileViewportLayout`。
 
 ---
 
@@ -484,17 +485,17 @@ Provider 错误哨兵（`provider.go:22-30`）与 `classifyFetchError`（`errors
 ### 8.2 前端分页控件（`viewer.html`）
 
 - 默认每页 1000 行，可在设置 → “每页行数（1–5000）”弹窗 `#page-size-dialog` 修改，保存到 `localStorage('gitweb_lines_per_page')`；范围外/非整数拒绝提交；切换后对当前 `.code-container` 派发 `page-size-change` 重新分页。
-- 源码/代码文本渲染为 `.code-container`（带文件标题栏和 `data-line-offset`），页面底部阅读栏 `#reading-bar` 在总页数 >1 时显示 `.reading-controls`：上一页、页码输入/总页数、下一页、折叠按钮；页码输入支持 Enter/blur 校验跳转；折叠后只显示 `⌃ page/total`，`aria-expanded` 同步；翻页后焦点移到代码区且滚动归零。
+- 源码/代码文本渲染为 `.code-container`（带文件标题栏和 `data-line-offset`），总页数 >1 时显示 `.reading-controls`。分页采用居中悬浮胶囊，上一页、页码输入/总页数、下一页和每页行数按钮无框排列，页码输入支持 Enter/blur 校验跳转，翻页后焦点移到代码区且滚动归零。
 - 小文件（HTML 片段，含 `<pre><code>` 的文本）在前端按 `linesPerPage` 本地切分，不产生额外网络请求；大文件走服务端分页 JSON，仅按需请求当前页并缓存当前页/首屏快照；服务端 `truncated` 为真时显示“本页预览已截短。请下载文件查看完整内容。”提示。
 - 图片/HTML iframe 文件不显示分页控件。
 
 ### 8.3 目录（TOC）规格
 
-- 目录只在 `#reading-bar` 存在条目时创建；容器为 `<details class="viewer-toc">`，**默认收起**（`toc.open=false`，`summary` 初始 `aria-expanded="false"`；`toggle` 事件与点击后的 `requestAnimationFrame` 同步 `aria-expanded`）；`<summary>` 文案为 `Contents/目录`。列表 `.viewer-toc-list` 绝对定位在阅读栏上方右侧，宽度 `min(320px, 100% - 安全边距)`，`max-height: min(50dvh, 420px, calc(100dvh - var(--header-h, 56px) - var(--reading-bottom, 0px) - 48px))` 内部滚动，避免顶到页头或底部停靠文件树。
-- **Markdown 文档**：从渲染后的 `.markdown-body` 中取 `h1..h6`（过滤空白文本）生成目录；每项显示标题文本；层级通过 CSS 变量 `--toc-depth = tag-1` 缩进；点击后关闭目录并 `focusReadingTarget` 滚动到对应标题（考虑 header 高度 +16px）；`Esc` 在目录打开时关闭并把焦点还给 summary。
+- 浮窗标题栏采用文件列表 / 大纲视图（Files / Outline）双 Tab，方向键和 Home/End 切换；大纲面板独立滚动，正文下方不放目录。
+- **Markdown 文档**：从 `.markdown-body` 的非空 h1–h6 生成大纲，以 `--toc-depth` 缩进，点击用 `focusReadingTarget` 定位标题。
 - **代码/纯文本与源码模式**：优先使用服务端分页 JSON 返回的 `headings`（大文件），小文件/本地分页用前端启发式按同样规则提取，最多渲染服务端返回的 500 条；每项显示 `标题 · (行号+1)`；点击后若目标行不在当前页，先请求对应页（`floor(line/linesPerPage)+1`），渲染完成后滚动并聚焦到该行（通过字符 offset 的 Range 计算行位置）。
 - **无条目**：不创建目录元素，不占位（`#reading-bar` 为空时 CSS 不显示/不占空间）。
-- **目录与布局**：目录位于阅读栏 `#reading-bar` 内（`.main-content` 底部正常文档流，`:not(:empty)` 时为 flex 项，带安全区 padding/margin）。只有目录、没有分页 `.reading-controls` 时，阅读栏进入紧凑模式（`:not(:has(.reading-controls))`：`justify-content: flex-end`、`padding-block: 0`、`border-top: 0`，只保留右侧紧凑的“目录”summary 入口，不长期占据整行正文空间）。目录默认收起，打开后的列表通过上述 `max-height` 扣除页头、`--reading-bottom` 与阅读栏高度；停靠底部文件树时 `.main-content` 的 `--reading-bottom` 同时作用于 `#reading-bar` 的 `margin-bottom`，目录入口与弹层均在底部停靠列表上方避让；正文区在存在非空阅读栏时通过 `.content-area:has(+ .reading-bar:not(:empty)) { padding-bottom: 24px }` 留出空间。
+- **目录与布局**：目录大纲在浮动面板的 `大纲视图 / Outline` Tab 中呈现，分页控件复用同一份 DOM。文件列表模式下，分页是避让停靠面板与安全区的居中悬浮胶囊，外层 `#reading-bar` 不接收指针事件，正文只在多页时增加底部滚动缓冲。大纲模式下分页控件迁入面板底栏，正文底部零占位；最小化后恢复悬浮。
 
 ---
 
@@ -574,7 +575,7 @@ go vet ./...
 | gzip 解压后超限返回 413；文本缓存 busy 503+Retry-After | `internal/server/qest275_test.go:TestGzipDecompressedTooLargeReturns413`、`TestTextPageCacheBusySetsRetryAfter` |
 | 前端识别 419 响应头 | `internal/server/qest275_test.go:TestViewerRecognizes419UpstreamHeader` |
 | 横竖屏/窄屏布局收敛、安全区与底部停靠让位契约（QEST-274） | `internal/server/viewer_orientation_test.go:TestViewerOrientationReflowContracts` |
-| 目录默认收起、紧凑入口、弹层扣减阅读栏/底部停靠高度（QEST-276） | 无独立自动化用例；按 §11.3 手工验收并在浏览器复核 CSS/ARIA |
+| 双 Tab 与悬浮分页 | `internal/server/viewer_ui_contracts_test.go` + §11.3 |
 | 凭据隔离缓存/预设凭据回退/缓存失效/并发 singleflight 隔离 | `internal/server/server_test.go:TestSiteFileCacheIsolatedByCredential`、`TestSiteFileCachePresetAuthFallback`、`TestSiteCacheInvalidatedAcrossCredentialRefAndRawKeys`、`internal/provider/provider_test.go:TestFetchConcurrentCredentialIsolation` 等 |
 | 流式响应 Content-Length、编码处理、大小限制、透传与缓存 | `internal/provider/stream_test.go`、`internal/server/stream_test.go` |
 | 脚本扩展名按文本渲染并转义注入；自定义 `extra_text_exts` 影响树过滤/raw | `internal/server/stream_test.go:TestScriptExtensionsServeAsText`、`TestScriptExtensionsEscapeInjection`、`TestTreeFilterFollowsExtraTextExts`、`TestConfiguredExtraTextExts` |
@@ -586,7 +587,7 @@ go vet ./...
 
 - 320px 窄屏与桌面：首页注册、站点列表浮层搜索/翻页；viewer 文件树展开/搜索/拖拽/停靠/缩小、设置菜单与中英/主题切换（宽度 <480px 时应默认底部停靠；首次访问默认迷你浮岛并弹气泡）。
 - 横竖屏与窗口 resize：横→竖、竖→横、窗口 resize 后文件树均应可见且可操作；停靠态自动按 `prefersBottomDock()`/`landscapeDockSide` 重排（横→竖改底部、竖→横恢复原侧栏或默认左侧），展开浮窗与迷你浮岛被钳制在可视区且不覆盖用户保存尺寸；停靠底部时正文与阅读栏均被 `--reading-bottom` 让开。
-- 文件查看：Markdown 渲染与目录（默认收起、`aria-expanded` 同步、Esc 关闭、点击条目关闭并跳转、弹层顶边不越过页头/底停靠列表）、代码/纯文本大文件分页（每页行数修改、翻页折叠、源码模式）、`.html` 沙箱 iframe（脚本不执行）、图片、CSV/TSV 表格、`?embed=1`、`?raw=1`。
+- 文件查看：Markdown 渲染与大纲 Tab（`role=tablist/tab/tabpanel`、`aria-selected`、方向键/Home/End、点击条目跳转）、代码/纯文本大文件分页（每页行数修改、悬浮分页胶囊、源码模式）、`.html` 沙箱 iframe（脚本不执行）、图片、CSV/TSV 表格、`?embed=1`、`?raw=1`。
 - 私有仓库：点击凭据弹窗 / 401 自动弹窗、token 与 Basic、保存 7 天/仅会话、清除凭据、预置凭据访问。
 - 访问密码：未登录跳转登录页、redirect 只回站内、错误密码计数/锁定、登出后不能访问。
 
@@ -604,7 +605,7 @@ go vet ./...
 4. **缓存边界**：内存缓存单条 >2 MiB 不缓存、总量 32 MiB；文本磁盘缓存最多 8 个文件（临时目录）、单文件 128 MiB 硬上限；进程崩溃可能遗留 `gitweb-text-*` 临时文件；缓存不跨实例共享。
 5. **持久化边界**：state 单写者、无文件锁、无 fsync；views 每 5 秒 flush，崩溃可能丢最近 ≤5 秒计数；运行期写 state 失败只记日志不回滚；预置凭据 overlay 依赖显式 `pathid`，空 pathid 预置的重启告警。
 6. **会话/密码**：单共享密码；会话仅内存，重启全部失效；`loginFailures` 有 10 分钟清理（1 小时宽限），但会话过期条目只在访问时惰性删除，未做独立会话清理。
-7. **前端实现现状**：viewer 仍是 `viewer.html` 内联单脚本（零构建约束）；`2026-08-30` 计划中的脚本文案拆分/视图侧栏阶段未落地。QEST-274/QEST-276 已提供横竖屏/窄屏布局收敛（`reconcileViewportLayout`/`prefersBottomDock`/安全区与 `--reading-*` 让位）和目录默认收起/底部停靠避让，但前端无浏览器自动化，布局回归依赖 `viewer_orientation_test.go` 静态契约 + §11.3 人工验收；目录仅覆盖 Markdown 标题与文本/源码启发式，图片/HTML iframe/二进制无目录。`X-Forwarded-*` 头不做来源认证。
+7. **前端实现现状**：viewer 仍是 `viewer.html` 内联单脚本（零构建约束）；`2026-08-30` 计划中的脚本文案拆分/视图侧栏阶段未落地。QEST-274/QEST-276 已提供横竖屏/窄屏布局收敛（`reconcileViewportLayout`/`prefersBottomDock`/安全区与 `--reading-*` 让位）和面板大纲/底部停靠避让，但前端无浏览器自动化，布局回归依赖 `viewer_orientation_test.go` 静态契约 + §11.3 人工验收；目录仅覆盖 Markdown 标题与文本/源码启发式，图片/HTML iframe/二进制无目录。`X-Forwarded-*` 头不做来源认证。
 8. **HTML 直出**：`?embed=1` 或直接文件路径的 HTML 响应不带 CSP/sandbox；Markdown `WithUnsafe` 允许原始 HTML；viewer 内 iframe `allow-same-origin` 是当前隔离边界（无 `allow-scripts`）。
 9. **外部依赖/网络**：公网 GitHub 依赖 `raw.githubusercontent.com`/`api.github.com` 可达性，网络不可达表现为上游传输错误（502/504 分类消息）；Gitea 自建与 GitHub Enterprise 需正确配置 DNS/SSRF allow/`github_base_url`。
 10. **管理 API 公开**：无注册鉴权；启用密码后 `/api/*` 与页面共用单一登录态；未启用时任何能访问服务的人可注册、刷新、改 hidden、删除站点（依赖部署网络边界）。
@@ -643,7 +644,7 @@ go vet ./...
 | 启动装配/state 路径/优雅退出/upgrade CLI | `cmd/gitweb/main.go:34-232`、`:234-489` |
 | 嵌入模板/静态资源 | `web/embed.go:1-28`、`web/templates/*`、`web/static/*` |
 | 前端分页/目录/渲染 | `web/templates/viewer.html:1762-1934`（`createContents`、`renderTextWithPagination`、`renderToc`、`jumpToLine`） |
-| 前端文件树/停靠/旋转收敛 | `web/templates/viewer.html:1952-3010`（`POS_KEY`、`initFloatingTree` 2046、`prefersBottomDock` 2087、`clampFloatingWindow` 2152、`clampMinimizedIsland` 2362、`insetHost` 2423、`clampDockSize` 2434、`dockTo` 2452、`defaultDockSideForViewport` 2719、`reconcileViewportLayout` 2774、启动态 2943-3010）；`web/static/css/viewer.css:375-390`（安全区/阅读栏）、`:1149-1236`（阅读栏与目录弹层）、`:851-890`（停靠三侧） |
+| 前端文件树/停靠/旋转收敛 | `web/templates/viewer.html:1952-3010`（`POS_KEY`、`initFloatingTree` 2046、`prefersBottomDock` 2087、`clampFloatingWindow` 2152、`clampMinimizedIsland` 2362、`insetHost` 2423、`clampDockSize` 2434、`dockTo` 2452、`defaultDockSideForViewport` 2719、`reconcileViewportLayout` 2774、启动态 2943-3010）；`web/static/css/viewer.css:375-390`（安全区/阅读栏）、`:1149-1236`（悬浮分页与面板大纲）、`:851-890`（停靠三侧） |
 | 横竖屏/窄屏布局静态契约 | `internal/server/viewer_orientation_test.go:15`（`TestViewerOrientationReflowContracts`） |
 | 自更新安全边界 | `internal/upgrade/upgrade.go:1-652`、`version.go:1-134` |
 

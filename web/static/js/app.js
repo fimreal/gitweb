@@ -109,7 +109,7 @@
                 if (response.ok) {
                     resultDiv.className = 'success';
                     resultDiv.innerHTML = `
-                        <p><strong>${currentLang === 'zh' ? '✓ 注册成功！' : '✓ Registration successful!'}</strong></p>
+                        <p><strong>${currentLang === 'zh' ? '✓ 注册成功' : '✓ Registration successful'}</strong></p>
                         <p><strong>Path ID:</strong> <a href="/${escapeHtml(result.pathid)}/">${escapeHtml(result.pathid)}</a></p>
                         <p><strong>URL:</strong> <a href="${escapeHtml(result.url)}">${escapeHtml(result.url)}</a></p>
                     `;
