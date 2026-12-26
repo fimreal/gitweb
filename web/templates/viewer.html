@@ -118,7 +118,7 @@
                     <button class="settings-trigger" id="settings-trigger" title="设置" aria-haspopup="menu" aria-expanded="false" aria-label="设置">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     </button>
-                    <div class="settings-dropdown" id="settings-dropdown" role="menu">
+                    <div class="settings-dropdown" id="settings-dropdown" role="menu" inert>
                         <button class="settings-item" id="theme-toggle-viewer" data-theme-toggle role="menuitem" type="button">
                             <!-- 双图标：亮色=太阳(si-icon-on)，暗色=月亮(si-icon-off)。.checked=暗色 -->
                             <svg class="si-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -149,7 +149,8 @@
                             <span class="si-label" data-en="Show line numbers" data-zh="显示行号">显示行号</span>
                         </button>
                         <button class="settings-item" id="page-size-btn" role="menuitem" type="button" aria-haspopup="dialog">
-                            <span data-en="Lines per page" data-zh="每页行数">每页行数</span>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14"/><path d="M5 12h14"/><path d="M5 18h14"/><path d="M2.5 6h.01"/><path d="M2.5 12h.01"/><path d="M2.5 18h.01"/></svg>
+                            <span class="si-label" data-en="Lines per page" data-zh="每页行数">每页行数</span>
                         </button>
                         <button class="settings-item" id="view-source-btn" role="menuitem" type="button" aria-pressed="false">
                             <svg class="si-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/></svg>
@@ -439,38 +440,42 @@
         const branchOpen = !!document.querySelector('#branch-menu.open');
         header.classList.toggle('menu-open', settingsOpen || branchOpen);
     }
-    function closeSettings() {
-        const m = document.getElementById('settings-menu');
-        const t = document.getElementById('settings-trigger');
-        if (!m || !t) return;
-        m.classList.remove('open');
-        t.setAttribute('aria-expanded', 'false');
+    function setSettingsOpen(open, restoreFocus = false) {
+        const menu = document.getElementById('settings-menu');
+        const trigger = document.getElementById('settings-trigger');
+        const dropdown = document.getElementById('settings-dropdown');
+        if (!menu || !trigger || !dropdown) return;
+        menu.classList.toggle('open', open);
+        trigger.setAttribute('aria-expanded', String(open));
+        dropdown.inert = !open;
         syncHeaderMenuLayer();
+        if (!open && restoreFocus) trigger.focus();
+    }
+    function closeSettings(restoreFocus = false) {
+        setSettingsOpen(false, restoreFocus);
     }
     function toggleSettings(e) {
         e.stopPropagation();
-        const m = document.getElementById('settings-menu');
-        const t = document.getElementById('settings-trigger');
-        if (!m || !t) return;
-        if (m.classList.contains('open')) closeSettings();
-        else {
-            m.classList.add('open');
-            t.setAttribute('aria-expanded', 'true');
-            syncHeaderMenuLayer();
-        }
+        const menu = document.getElementById('settings-menu');
+        if (!menu) return;
+        setSettingsOpen(!menu.classList.contains('open'));
     }
     function initSettings() {
         const trigger = document.getElementById('settings-trigger');
         if (trigger) trigger.addEventListener('click', toggleSettings);
         // 凭据/删除点击后自动关菜单；主题/隐藏文件/行号/源码/语言 项保持开
         document.querySelectorAll('.settings-item').forEach(b => {
-            if (b.id !== 'theme-toggle-viewer' && b.id !== 'hidden-files-btn' && b.id !== 'line-numbers-btn' && b.id !== 'lang-toggle-viewer' && b.id !== 'view-source-btn') b.addEventListener('click', closeSettings);
+            if (b.id !== 'theme-toggle-viewer' && b.id !== 'hidden-files-btn' && b.id !== 'line-numbers-btn' && b.id !== 'lang-toggle-viewer' && b.id !== 'view-source-btn') {
+                b.addEventListener('click', () => closeSettings(b.id !== 'page-size-btn'));
+            }
         });
         document.addEventListener('click', (e) => {
             const m = document.getElementById('settings-menu');
             if (m && m.classList.contains('open') && !m.contains(e.target)) closeSettings();
         });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSettings(); });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && document.querySelector('#settings-menu.open')) closeSettings(true);
+        });
     }
 
     // ---------- 隐藏文件（点开头）：默认隐藏，按需开启；不持久化 ----------

@@ -139,13 +139,12 @@ func TestViewerTreeGesturesAndSiteInfoContracts(t *testing.T) {
 	}
 }
 
-
 // TestViewerMergedOutlineModeContracts 守住 QEST-323 的合并面板契约：
-// 1. 标题栏切换按钮在文件列表与目录大纲间切换，模式/文案中英双语清晰；
-// 2. 目录复用 createContents + 原跳转逻辑（Markdown focusReadingTarget / 源码 jumpToLine），
-//    条目文本用 textContent 渲染，无 XSS；
-// 3. 分页控件只在多页时存在，且文件列表模式在阅读栏、目录模式迁入面板底部（单一 DOM，不重复）；
-// 4. 页面下方阅读栏不再承载独立 .viewer-toc，并移除其布局补偿（:has 规则）。
+//  1. 标题栏切换按钮在文件列表与目录大纲间切换，模式/文案中英双语清晰；
+//  2. 目录复用 createContents + 原跳转逻辑（Markdown focusReadingTarget / 源码 jumpToLine），
+//     条目文本用 textContent 渲染，无 XSS；
+//  3. 分页控件只在多页时存在，且文件列表模式在阅读栏、目录模式迁入面板底部（单一 DOM，不重复）；
+//  4. 页面下方阅读栏不再承载独立 .viewer-toc，并移除其布局补偿（:has 规则）。
 func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	tpl, err := web.Templates.ReadFile("templates/viewer.html")
 	if err != nil {
@@ -223,12 +222,81 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	}
 }
 
+// TestViewerSettingsPageSizeContracts 守住 QEST-353 的设置菜单与每页行数弹层契约：
+// 1. 每页行数使用与其他菜单项相同的 SVG 图标/标签结构；
+// 2. 菜单在窄屏上有视口内宽度与滚动边界，菜单项和弹层控件保持可触达；
+// 3. 弹层使用统一的面板层级、边框、圆角与键盘焦点样式。
+func TestViewerSettingsPageSizeContracts(t *testing.T) {
+	tpl, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatalf("read viewer.html: %v", err)
+	}
+	html := string(tpl)
+	pageSize := strings.Index(html, `id="page-size-btn"`)
+	if pageSize < 0 {
+		t.Fatal("viewer.html 缺少每页行数菜单项")
+	}
+	pageSizeEnd := strings.Index(html[pageSize:], `</button>`)
+	if pageSizeEnd < 0 {
+		t.Fatal("每页行数菜单项未闭合")
+	}
+	pageSizeItem := html[pageSize : pageSize+pageSizeEnd]
+	for _, want := range []string{
+		`aria-haspopup="dialog"`,
+		`<svg `,
+		`class="si-label"`,
+		`data-en="Lines per page"`,
+		`data-zh="每页行数"`,
+	} {
+		if !strings.Contains(pageSizeItem, want) {
+			t.Errorf("每页行数菜单项缺少 %q", want)
+		}
+	}
+
+	cssBytes, err := web.Static.ReadFile("static/css/viewer.css")
+	if err != nil {
+		t.Fatalf("read viewer.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		`id="settings-dropdown" role="menu" inert`,
+		"function setSettingsOpen(open, restoreFocus = false)",
+		"dropdown.inert = !open;",
+		"if (!open && restoreFocus) trigger.focus();",
+		"b.addEventListener('click', () => closeSettings(b.id !== 'page-size-btn'));",
+		"if (e.key === 'Escape' && document.querySelector('#settings-menu.open')) closeSettings(true);",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("viewer.html 缺少 QEST-353 菜单焦点契约 %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		"top: calc(100% + 8px);",
+		"width: min(248px, calc(100vw - 16px));",
+		"min-width: min(210px, calc(100vw - 16px));",
+		"max-height: calc(100dvh - var(--header-h, 56px) - 16px);",
+		"overscroll-behavior: contain;",
+		"border-radius: var(--r-lg);",
+		".settings-item:focus-visible {",
+		"min-height: 44px;",
+		"gap: 8px;\n    width: 100%;\n    min-height: 44px;\n    padding: 8px 12px;",
+		"width: min(360px, calc(100vw - 32px));",
+		"max-height: calc(100dvh - 32px);",
+		".viewer-reading-dialog input:focus-visible, .viewer-reading-dialog button:focus-visible",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("viewer.css 缺少 QEST-353 设置菜单/弹层契约 %q", want)
+		}
+	}
+}
+
 // TestViewerVisibilityQueueAndSettingsLayerContracts 守住 QEST-335/QEST-336/QEST-337 的前端回归契约：
-// 1. 可见性切换通过 /static/js/visibility.js 严格串行提交，仅在响应体含布尔值 hidden 时确认成功；
-// 2. 仅在接口明确返回可识别的拒绝/回滚结果时保留原确认值，其余异常响应（网关 524、HTML/非约定 500、
-//    504、其他 4xx/5xx、缺失布尔 hidden 的 200、网络错误）一律按未确认处理并允许重试，绝不误显隐藏；
-// 3. 设置或分支下拉菜单展开时标题栏提升到浮动文件树之上，防止误点文件行；
-// 4. 解除停靠注释使用准确描述，不保留「撕下来」「一碰就瞬间缩小」等含糊用语。
+//  1. 可见性切换通过 /static/js/visibility.js 严格串行提交，仅在响应体含布尔值 hidden 时确认成功；
+//  2. 仅在接口明确返回可识别的拒绝/回滚结果时保留原确认值，其余异常响应（网关 524、HTML/非约定 500、
+//     504、其他 4xx/5xx、缺失布尔 hidden 的 200、网络错误）一律按未确认处理并允许重试，绝不误显隐藏；
+//  3. 设置或分支下拉菜单展开时标题栏提升到浮动文件树之上，防止误点文件行；
+//  4. 解除停靠注释使用准确描述，不保留「撕下来」「一碰就瞬间缩小」等含糊用语。
 func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 	tpl, err := web.Templates.ReadFile("templates/viewer.html")
 	if err != nil {
