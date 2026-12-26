@@ -5,92 +5,60 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.8.3); defaults to the pushed tag or the current ref"
+        required: false
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build ${{ matrix.os }}/${{ matrix.arch }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            arch: amd64
-            goarch: amd64
-          - os: linux
-            arch: arm64
-            goarch: arm64
-          - os: darwin
-            arch: amd64
-            goarch: amd64
-          - os: darwin
-            arch: arm64
-            goarch: arm64
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-          cache: true
-
-      - name: Build
-        env:
-          GOOS: ${{ matrix.os }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          mkdir -p dist
-          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME:-dev}" \
-            -o dist/gitweb${{ matrix.ext }} ./cmd/gitweb
-
-      # Static assets are embedded into the binary via //go:embed; no extra web/ directory needed.
-      - name: Package binary
-        run: |
-          cd dist
-          tar -czf gitweb-${{ matrix.os }}-${{ matrix.arch }}.tar.gz gitweb${{ matrix.ext }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: gitweb-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
   release:
-    name: Publish Release
-    needs: build
+    name: Build and publish release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 30
     steps:
-      # 需要完整历史与 tag：正文由「上一个 tag..当前 tag」的提交生成。
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          path: dist
-          merge-multiple: true
+          go-version-file: go.mod
+          cache: true
 
-      # release 正文必须能直接读到这版改了什么，不能只剩一句 Full Changelog 链接。
-      # 提交按 conventional-commit 前缀分组；GitHub 的自动生成说明在这里是空的
-      # （PR 合并在 Gitea 侧，GitHub 看不到关联 PR），所以正文自己拼。
+      - name: Build all platforms
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags="-s -w -X main.version=${TAG:-dev}" \
+              -o "dist/gitweb-${os}-${arch}" ./cmd/gitweb
+            tar -czf "dist/gitweb-${os}-${arch}.tar.gz" -C dist "gitweb-${os}-${arch}"
+            rm "dist/gitweb-${os}-${arch}"
+          done
+          ls -lh dist/*.tar.gz
+
+      # 正文由「上一个 tag..当前 tag」的提交生成，按 conventional-commit 前缀分组。
       - name: Compose release notes
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           python3 - <<'PY'
           import os, re, subprocess
 
-          tag = os.environ["TAG"] if os.environ.get("REF_TYPE") == "tag" else "unreleased"
+          tag = os.environ["TAG"] or "unreleased"
           repo = os.environ["REPO"]
+          server = os.environ.get("SERVER_URL", "https://github.com")
 
           def git(*args):
               return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
@@ -130,9 +98,9 @@ jobs:
           if not lines:
               out += ["本次发布没有代码变更。", ""]
           if prev:
-              out.append(f"**完整对比**：https://github.com/{repo}/compare/{prev}...{tag}")
+              out.append(f"**完整对比**：{server}/{repo}/compare/{prev}...{tag}")
           else:
-              out.append(f"**完整对比**：https://github.com/{repo}/commits/{tag}")
+              out.append(f"**完整对比**：{server}/{repo}/commits/{tag}")
 
           body = "\n".join(out).rstrip() + "\n"
           path = os.path.join(os.environ.get("RUNNER_TEMP", "."), "release-notes.md")
@@ -141,8 +109,51 @@ jobs:
           print(body)
           PY
 
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: ${{ runner.temp }}/release-notes.md
-          files: dist/*.tar.gz
+      # 直接用 Gitea/GitHub REST API 创建 release 并上传资产。
+      # 不使用 actions/upload-artifact@v4：Gitea Actions 不支持 @actions/artifact v2+。
+      - name: Publish release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [[ "${SERVER_URL}" == *"github.com"* ]]; then
+            API="${GITHUB_API_URL:-https://api.github.com}"
+            IS_GITHUB=1
+          else
+            API="${SERVER_URL}/api/v1"
+            IS_GITHUB=0
+          fi
+          auth=(-H "Authorization: token ${GH_TOKEN}")
+          tags_json=$(curl -fsS "${auth[@]}" "${API}/repos/${REPO}/releases/tags/${TAG}" || true)
+          if [[ -n "${tags_json}" ]]; then
+            release_id=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' <<<"${tags_json}")
+          else
+            body=$(cat "${RUNNER_TEMP:-.}/release-notes.md")
+            payload=$(python3 -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"name":sys.argv[1],"body":sys.argv[2],"target_commitish":sys.argv[3]}))' \
+              "${TAG}" "${body}" "${GITHUB_SHA}")
+            created=$(curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" \
+              -d "${payload}" "${API}/repos/${REPO}/releases")
+            release_id=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' <<<"${created}")
+          fi
+          echo "Release ${TAG} id=${release_id} at ${API}"
+
+          existing=$(curl -fsS "${auth[@]}" "${API}/repos/${REPO}/releases/${release_id}/assets" || echo '[]')
+          for f in dist/*.tar.gz; do
+            name=$(basename "${f}")
+            old_id=$(python3 -c 'import json,sys;n=sys.argv[1];print(next((a["id"] for a in json.load(sys.stdin) if a["name"]==n), ""))' "${name}" <<<"${existing}")
+            if [[ -n "${old_id}" ]]; then
+              curl -fsS -X DELETE "${auth[@]}" "${API}/repos/${REPO}/releases/${release_id}/assets/${old_id}" >/dev/null
+            fi
+            if [[ "${IS_GITHUB}" == "1" ]]; then
+              upload_url=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["upload_url"].split("{")[0])' <<<"${tags_json:-${created}}")
+              curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/gzip" \
+                --data-binary "@${f}" "${upload_url}?name=${name}" >/dev/null
+            else
+              curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/gzip" \
+                --data-binary "@${f}" "${API}/repos/${REPO}/releases/${release_id}/assets?name=${name}" >/dev/null
+            fi
+            echo "Uploaded ${name}"
+          done
