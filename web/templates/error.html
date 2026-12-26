@@ -9,6 +9,9 @@
     <div class="container error-page">
         <header>
             <h1>Error {{ .Code }}</h1>
+            <div class="controls">
+                <button id="theme-toggle-error" class="icon-btn" data-theme-toggle title="切换主题" aria-label="切换主题" type="button"></button>
+            </div>
         </header>
         <main>
             <p>{{ .Message }}</p>

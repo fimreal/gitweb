@@ -1,6 +1,12 @@
 (function() {
-    let currentLang = localStorage.getItem('lang') || 
-                      (navigator.language.startsWith('zh') ? 'zh' : 'en');
+    let currentLang = (() => {
+        try {
+            return localStorage.getItem('lang') ||
+                   (navigator.language.startsWith('zh') ? 'zh' : 'en');
+        } catch (_) {
+            return navigator.language.startsWith('zh') ? 'zh' : 'en';
+        }
+    })();
 
     // =========================================================
     //  共享工具：HTML 转义 + 站点卡片渲染
@@ -33,7 +39,7 @@
             langToggle.textContent = currentLang === 'en' ? '中文' : 'EN';
             langToggle.addEventListener('click', () => {
                 currentLang = currentLang === 'en' ? 'zh' : 'en';
-                localStorage.setItem('lang', currentLang);
+                try { localStorage.setItem('lang', currentLang); } catch (_) { /* Keep the current page language. */ }
                 langToggle.textContent = currentLang === 'en' ? '中文' : 'EN';
                 applyLang(currentLang);
             });

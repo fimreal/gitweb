@@ -44,7 +44,7 @@ body {
     width: 40px;
     height: 40px;
     border-radius: 50%;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--control-border);
     background: var(--surface);
     color: var(--fg);
     cursor: pointer;
@@ -61,7 +61,11 @@ body {
 .icon-btn:hover {
     transform: translateY(-2px);
     box-shadow: var(--shadow-md);
-    border-color: var(--accent-soft);
+    border-color: var(--accent-solid);
+}
+.icon-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
 }
 .icon-btn:active { transform: translateY(0) scale(0.96); }
 /* 首页右上角 GitHub 仓库入口：与主题/语言按钮同款圆形按钮，只是 <a> 不是 <button> */
@@ -95,12 +99,12 @@ body {
     width: 2.2rem;
     height: 2.2rem;
     flex-shrink: 0;
-    color: var(--accent);
-    -webkit-text-fill-color: var(--accent); /* 图标不受文字渐变影响 */
+    color: var(--logo-mark);
+    -webkit-text-fill-color: var(--logo-mark); /* 图标不受文字渐变影响 */
 }
 [data-theme="dark"] .logo .logo-mark {
-    color: var(--accent-hover);
-    -webkit-text-fill-color: var(--accent-hover);
+    color: var(--logo-mark);
+    -webkit-text-fill-color: var(--logo-mark);
 }
 
 .tagline {
@@ -130,7 +134,8 @@ body {
 /* 聚焦态：输入框获得焦点时卡片整体加一圈光环（用 :has() 纯 CSS 实现） */
 .input-card:has(.main-input:focus) {
     border-color: var(--accent);
-    box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow-md);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 3px;
 }
 
 /* ---------- 胶囊输入框：输入 + 按钮一体化 ---------- */
@@ -140,14 +145,16 @@ body {
     gap: 0;
     margin-bottom: 0.85rem;
     background: var(--input-bg);
-    border: 1.5px solid var(--border-strong);
+    border: 1.5px solid var(--control-border);
     border-radius: var(--r-pill);
     padding: 4px 4px 4px 1rem;
     transition: border-color 0.22s var(--ease-apple), box-shadow 0.22s var(--ease-apple), background 0.22s var(--ease-apple);
 }
 .input-wrapper:focus-within {
     border-color: var(--accent);
-    box-shadow: 0 0 0 4px var(--accent-soft);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: none;
     background: var(--bg);
 }
 
@@ -163,7 +170,7 @@ body {
     outline: none;
     min-width: 0;
 }
-.main-input::placeholder { color: var(--secondary); opacity: 0.7; }
+.main-input::placeholder { color: var(--secondary); }
 .main-input:focus {
     border-color: transparent;
     box-shadow: none;
@@ -200,8 +207,7 @@ body {
     border-radius: var(--r-pill);
     font-size: 0.7rem;
     color: var(--secondary);
-    opacity: 0.55;
-    transition: color 0.18s var(--ease-apple), opacity 0.18s var(--ease-apple), background 0.18s var(--ease-apple);
+    transition: color 0.18s var(--ease-apple), background 0.18s var(--ease-apple);
 }
 .advanced-options summary::-webkit-details-marker { display: none; }
 .advanced-options summary .ao-label { letter-spacing: 0.02em; font-weight: 500; }
@@ -209,10 +215,13 @@ body {
     width: 10px; height: 10px;
     flex-shrink: 0;
     transition: transform 0.28s var(--ease-apple);
-    opacity: 0.8;
 }
 .advanced-options summary:hover { color: var(--accent); opacity: 1; background: var(--accent-soft); }
-.advanced-options[open] summary { color: var(--fg); opacity: 0.75; }
+.advanced-options summary:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+.advanced-options[open] summary { color: var(--fg); opacity: 1; }
 .advanced-options[open] summary .ao-chevron { transform: rotate(90deg); }
 
 /* 展开抽屉：grid 0fr→1fr 撑开（不动画 height），自然融合 */
@@ -232,7 +241,6 @@ body {
     background: var(--input-bg);
     border: 1px solid var(--border);
     border-radius: var(--r-md);
-    opacity: 0.9;
 }
 
 .compact-grid {
@@ -242,7 +250,7 @@ body {
 }
 .compact-input {
     padding: 0.55rem 0.85rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-sm);
     background: var(--bg);
     color: var(--fg);
@@ -250,11 +258,11 @@ body {
     font-family: inherit;
     transition: border-color 0.2s var(--ease-apple), box-shadow 0.2s var(--ease-apple);
 }
-.compact-input::placeholder { color: var(--secondary); opacity: 0.6; }
-.compact-input:focus {
-    outline: none;
+.compact-input::placeholder { color: var(--secondary); }
+.compact-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* 可见性开关：iOS 风格 toggle */
@@ -274,14 +282,14 @@ body {
 .visibility-toggle:hover { border-color: var(--accent-soft); }
 .vt-text { display: flex; flex-direction: column; gap: 0.05rem; min-width: 0; }
 .vt-title { font-size: 0.74rem; font-weight: 550; color: var(--fg); }
-.vt-hint { font-size: 0.66rem; color: var(--secondary); line-height: 1.4; opacity: 0.75; }
+.vt-hint { font-size: 0.66rem; color: var(--secondary); line-height: 1.4; }
 .switch { position: relative; flex-shrink: 0; }
 .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
 .switch-track {
     display: block;
     width: 36px; height: 20px;
     border-radius: var(--r-pill);
-    background: var(--border);
+    background: var(--control-border);
     transition: background 0.22s var(--ease-apple);
     position: relative;
 }
@@ -294,16 +302,15 @@ body {
     box-shadow: var(--shadow-sm);
     transition: transform 0.22s var(--ease-apple);
 }
-.switch input:checked ~ .switch-track { background: var(--accent); }
-.switch input:checked ~ .switch-track .switch-thumb { transform: translateX(16px); }
-.switch input:focus-visible ~ .switch-track { box-shadow: 0 0 0 3px var(--accent-soft); }
+.switch input:checked ~ .switch-track { background: var(--accent-solid); }
+.switch input:checked ~ .switch-track .switch-thumb { background: var(--on-accent); transform: translateX(16px); }
+.switch input:focus-visible ~ .switch-track { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 
 .auth-hint {
     font-size: 0.72rem;
     color: var(--secondary);
     margin-top: 0.65rem;
     line-height: 1.5;
-    opacity: 0.75;
 }
 
 /* ---------- 结果提示 ---------- */
@@ -374,7 +381,7 @@ body {
     display: block;
     min-width: 0;
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-md);
     padding: 1rem 1.1rem;
     transition: transform 0.22s var(--ease-apple), box-shadow 0.22s var(--ease-apple), border-color 0.22s var(--ease-apple);
@@ -387,7 +394,7 @@ body {
 .site-card:hover {
     transform: translateY(-3px);
     box-shadow: var(--shadow-lg);
-    border-color: var(--accent-soft);
+    border-color: var(--control-border);
 }
 .site-card-head {
     display: flex;
@@ -469,7 +476,7 @@ pre {
     right: 24px;
     width: 48px;
     height: 48px;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--control-border);
     border-radius: 50%;
     background: var(--surface);
     color: var(--secondary);
@@ -546,15 +553,16 @@ pre {
     width: 100%;
     padding: 0.55rem 0.75rem;
     background: var(--input-bg);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-md);
 }
 /* 搜索框改用 type=search（浏览器据此不当作凭据字段），收掉原生清除叉保持原样 */
 .sites-panel-search .main-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-.sites-panel-search .main-input:focus {
+.sites-panel-search .main-input:focus-visible {
     background: var(--bg);
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
 }
 
 .sites-panel-list { flex: 1; overflow-y: auto; padding: 12px 18px; }
@@ -566,7 +574,7 @@ pre {
     background: var(--panel-bg); flex-shrink: 0;
 }
 .pager-btn {
-    padding: 5px 14px; background: var(--bg); border: 1px solid var(--border);
+    padding: 5px 14px; background: var(--bg); border: 1px solid var(--control-border);
     color: var(--fg); border-radius: var(--r-sm); cursor: pointer; font-size: 0.929rem;
     transition: background 0.15s, border-color 0.15s;
 }
@@ -578,13 +586,14 @@ pre {
 }
 .pager-input {
     width: 3.2em; padding: 4px 4px; text-align: center;
-    background: var(--input-bg); border: 1px solid var(--border);
+    background: var(--input-bg); border: 1px solid var(--control-border);
     border-radius: var(--r-sm); color: var(--fg); font-size: 0.929rem;
     font-variant-numeric: tabular-nums;
 }
-.pager-input:focus {
-    outline: none; border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+.pager-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-color: var(--accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -678,23 +687,20 @@ pre {
     border: none;
     background: transparent;
     color: var(--secondary);
-    cursor: pointer;
-    opacity: 0.45;
     border-radius: 50%;
-    transition: opacity 0.22s var(--ease-apple), background 0.22s var(--ease-apple), color 0.22s var(--ease-apple);
+    transition: background 0.22s var(--ease-apple), color 0.22s var(--ease-apple);
 }
 .about-toggle .about-chevron {
     width: 22px; height: 22px;
     transition: transform 0.32s var(--ease-apple);
 }
-.footer-area:hover .about-toggle,
-.about-toggle:focus-visible { opacity: 1; }
+.about-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .about-toggle:hover { background: var(--accent-soft); color: var(--accent); }
-.about-toggle[aria-expanded="true"] { opacity: 1; color: var(--accent); }
+.about-toggle[aria-expanded="true"] { color: var(--accent); }
 .about-toggle[aria-expanded="true"] .about-chevron { transform: rotate(180deg); }
 
 .copyright {
     font-size: 0.72rem;
     letter-spacing: 0.06em;
-    opacity: 0.55;
+    color: var(--secondary);
 }
