@@ -264,16 +264,18 @@ body {
 
 .settings-dropdown {
     position: absolute;
-    top: calc(100% + 6px);
+    top: calc(100% + 8px);
     right: 0;
-    min-width: 210px;
+    width: min(248px, calc(100vw - 16px));
+    min-width: min(210px, calc(100vw - 16px));
     max-height: calc(100dvh - var(--header-h, 56px) - 16px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--bg);
     border: 1px solid var(--control-border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-lg);
     box-shadow: var(--shadow-xl);
-    padding: 6px;
+    padding: 8px;
     opacity: 0;
     transform: translateY(-6px) scale(0.97);
     transform-origin: top right;
@@ -289,9 +291,10 @@ body {
 .settings-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     width: 100%;
-    padding: 8px 10px;
+    min-height: 44px;
+    padding: 8px 12px;
     border: none;
     background: transparent;
     color: var(--fg);
@@ -301,8 +304,13 @@ body {
     text-align: left;
     transition: background 0.15s ease, color 0.15s ease;
 }
-.settings-item svg { width: 16px; height: 16px; color: var(--secondary); flex-shrink: 0; }
+.settings-item svg { width: 16px; height: 16px; color: var(--secondary); flex: 0 0 16px; }
+.settings-item .si-label { min-width: 0; }
 .settings-item:hover { background: var(--accent-soft); }
+.settings-item:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+}
 .settings-item:hover svg { color: var(--accent); }
 /* 切换项：两个图标按 .checked 状态显隐 */
 .settings-item .si-icon-off { display: none; }
@@ -312,7 +320,7 @@ body {
 .settings-item.danger { color: var(--error); }
 .settings-item.danger svg { color: var(--error); }
 .settings-item.danger:hover { background: var(--error-soft); }
-.settings-divider { height: 1px; background: var(--border); margin: 5px 4px; }
+.settings-divider { height: 1px; background: var(--border); margin: 8px 4px; }
 
 /* 站点信息列表 */
 .info-list { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 14px; }
@@ -1356,21 +1364,31 @@ body {
     padding: 0;
 }
 .viewer-reading-dialog {
-    max-width: calc(100% - 32px);
-    padding: 16px;
+    width: min(360px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    margin: auto;
+    padding: 24px;
     color: var(--fg);
     background: var(--panel-bg);
     border: 1px solid var(--control-border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-xl);
 }
 .viewer-reading-dialog::backdrop { background: var(--dialog-backdrop); }
-.viewer-reading-dialog form { display: grid; gap: 12px; }
+.viewer-reading-dialog form { display: grid; gap: 16px; }
+.viewer-reading-dialog label { font-weight: 600; }
 .viewer-reading-dialog input, .viewer-reading-dialog button {
+    min-height: 44px;
     color: var(--fg);
     background: var(--bg);
     border: 1px solid var(--control-border);
     border-radius: var(--r-sm);
-    padding: 6px;
+    padding: 8px 12px;
+}
+.viewer-reading-dialog input:focus-visible, .viewer-reading-dialog button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
 }
 .page-size-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .page-size-actions button:focus-visible, .viewer-toc-item:focus-visible {
