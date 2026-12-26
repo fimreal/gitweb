@@ -247,7 +247,7 @@ body {
 .settings-trigger {
     width: 34px; height: 34px;
     display: flex; align-items: center; justify-content: center;
-    border: 1px solid var(--border);
+    border: 1px solid var(--theme-control-border);
     background: transparent;
     color: var(--secondary);
     border-radius: var(--r-sm);
@@ -255,7 +255,11 @@ body {
     transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
 .settings-trigger svg { width: 18px; height: 18px; }
-.settings-trigger:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.settings-trigger:hover { color: var(--accent); border-color: var(--accent-solid); background: var(--accent-soft); }
+.settings-trigger:focus-visible {
+    outline: 2px solid var(--accent-solid);
+    outline-offset: 2px;
+}
 .settings-trigger[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
 
 .settings-dropdown {
@@ -266,7 +270,7 @@ body {
     max-height: calc(100dvh - var(--header-h, 56px) - 16px);
     overflow-y: auto;
     background: var(--bg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-xl);
     padding: 6px;
@@ -494,7 +498,7 @@ body {
     max-height: 72vh;
     max-height: min(72dvh, calc(100dvh - 16px - env(safe-area-inset-bottom, 0px)));
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-strong);
     border-radius: var(--r-lg);
     box-shadow: var(--shadow-xl);
     display: none;
@@ -1236,7 +1240,7 @@ body {
     padding: 0 12px 0 16px;
     text-align: right;
     color: var(--secondary);
-    opacity: 0.55;
+    opacity: var(--line-gutter-opacity);
     font-family: var(--font-mono);
     font-size: 0.929rem;
     line-height: 1.6;
@@ -1252,7 +1256,7 @@ body {
 }
 /* 行号随主题加深一点 */
 [data-theme="dark"] .code-content.with-gutter .line-gutter {
-    opacity: 0.5;
+    opacity: var(--line-gutter-opacity);
 }
 
 /* markdown 渲染结果 */
@@ -1423,6 +1427,7 @@ body {
 }
 .auth-modal-card {
     background: var(--bg);
+    border: 1px solid var(--border-strong);
     border-radius: var(--r-lg);
     padding: 24px;
     width: 360px;

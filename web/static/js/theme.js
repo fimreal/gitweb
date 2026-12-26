@@ -4,6 +4,8 @@
     var KEY = 'theme';
     var ORDER = ['auto', 'light', 'dark'];
     var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    var currentMode = 'auto';
+    var storageUnavailable = false;
 
     var ICONS = {
         auto: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
@@ -17,8 +19,20 @@
         dark: { zh: '主题：深色', en: 'Theme: dark' }
     };
 
-    function lang() { return localStorage.getItem('lang') === 'zh' ? 'zh' : 'en'; }
-    function mode() { var m = localStorage.getItem(KEY); return ORDER.indexOf(m) > 0 ? m : 'auto'; }
+    function storageGet(key) {
+        try {
+            return window.localStorage.getItem(key);
+        } catch (_) {
+            storageUnavailable = true;
+            return null;
+        }
+    }
+    function lang() { return storageGet('lang') === 'zh' ? 'zh' : 'en'; }
+    function mode() {
+        if (storageUnavailable) return currentMode;
+        var stored = storageGet(KEY);
+        return ORDER.indexOf(stored) > 0 ? stored : currentMode;
+    }
     function resolved() { var m = mode(); return m === 'auto' ? (mq.matches ? 'dark' : 'light') : m; }
 
     function apply() {
@@ -28,8 +42,15 @@
 
     function set(next) {
         if (ORDER.indexOf(next) < 0) return;
-        if (next === 'auto') localStorage.removeItem(KEY);
-        else localStorage.setItem(KEY, next);
+        currentMode = next;
+        try {
+            if (next === 'auto') window.localStorage.removeItem(KEY);
+            else window.localStorage.setItem(KEY, next);
+            storageUnavailable = false;
+        } catch (_) {
+            storageUnavailable = true;
+            // Keep the chosen mode for this page when browser storage is unavailable.
+        }
         apply();
     }
 
@@ -47,23 +68,31 @@
         var svg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"' +
             ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[m] + '</svg>';
         document.querySelectorAll('[data-theme-toggle]').forEach(function (btn) {
-            btn.innerHTML = svg;
+            if (btn.id !== 'theme-toggle-viewer') btn.innerHTML = svg;
             btn.title = title;
-            btn.setAttribute('aria-label', title);
+            if (btn.id !== 'theme-toggle-viewer') btn.setAttribute('aria-label', title);
             btn.setAttribute('data-mode', m);
         });
     }
 
     document.addEventListener('gitthemechange', sync);
+    window.addEventListener('storage', function (event) {
+        if (event.key !== KEY && event.key !== null) return;
+        currentMode = ORDER.indexOf(event.newValue) > 0 ? event.newValue : 'auto';
+        storageUnavailable = false;
+        apply();
+    });
     mq.addEventListener('change', function () { if (mode() === 'auto') apply(); });
 
     document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('[data-theme-toggle]').forEach(function (btn) {
-            btn.addEventListener('click', cycle);
+            if (btn.id !== 'theme-toggle-viewer') btn.addEventListener('click', cycle);
         });
         sync();
     });
 
+    var initial = storageGet(KEY);
+    currentMode = ORDER.indexOf(initial) > 0 ? initial : 'auto';
     apply();
 
     window.GitTheme = { mode: mode, resolved: resolved, set: set, cycle: cycle, sync: sync };

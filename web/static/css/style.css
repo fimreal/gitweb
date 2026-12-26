@@ -44,7 +44,7 @@ body {
     width: 40px;
     height: 40px;
     border-radius: 50%;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--theme-control-border);
     background: var(--surface);
     color: var(--fg);
     cursor: pointer;
@@ -61,7 +61,11 @@ body {
 .icon-btn:hover {
     transform: translateY(-2px);
     box-shadow: var(--shadow-md);
-    border-color: var(--accent-soft);
+    border-color: var(--accent-solid);
+}
+.icon-btn:focus-visible {
+    outline: 2px solid var(--accent-solid);
+    outline-offset: 2px;
 }
 .icon-btn:active { transform: translateY(0) scale(0.96); }
 /* 首页右上角 GitHub 仓库入口：与主题/语言按钮同款圆形按钮，只是 <a> 不是 <button> */
@@ -95,12 +99,12 @@ body {
     width: 2.2rem;
     height: 2.2rem;
     flex-shrink: 0;
-    color: var(--accent);
-    -webkit-text-fill-color: var(--accent); /* 图标不受文字渐变影响 */
+    color: var(--logo-mark);
+    -webkit-text-fill-color: var(--logo-mark); /* 图标不受文字渐变影响 */
 }
 [data-theme="dark"] .logo .logo-mark {
-    color: var(--accent-hover);
-    -webkit-text-fill-color: var(--accent-hover);
+    color: var(--logo-mark);
+    -webkit-text-fill-color: var(--logo-mark);
 }
 
 .tagline {
