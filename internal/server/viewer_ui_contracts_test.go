@@ -10,7 +10,7 @@ import (
 // TestViewerContentsAndPaginationContracts 守住 QEST-276 目录收纳与文本分页的
 // 前端静态契约，并作为 320px 窄屏/横竖屏布局的自动化回归基线（人工验收清单见
 // docs/quality-gate.md）：
-// 多页分页仅在文件列表模式或面板最小化时悬浮；大纲入口仅在面板内。
+// 内联大纲默认展开并挂载到面板，点击条目调用既有跳转函数。
 func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	tpl, err := web.Templates.ReadFile("templates/viewer.html")
 	if err != nil {
@@ -21,11 +21,11 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		"function createContents(entries, navigate, inline = false)",
 		"if (!entries.length) return;",
 		"toc.className = 'viewer-toc';",
-		"toc.open = false;",
-		"summary.setAttribute('aria-expanded', 'false')",
-		"!inline && event.key === 'Escape' && toc.open",
 		"button.className = 'viewer-toc-item'",
 		"button.textContent = entry.label",
+		"button.addEventListener('click', () => { if (!inline) toc.open = false; navigate(entry); });",
+		"if (inline) {\n            toc.open = true;",
+		"outlineToc = outlineEntries.length ? createContents(outlineEntries, navigate, true) : null;",
 		"createContents(outlineEntries, navigate, true)",
 		"function renderTextWithPagination(",
 		"controls.className = 'reading-controls';",
