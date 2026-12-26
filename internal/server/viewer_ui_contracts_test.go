@@ -45,10 +45,14 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		"function placeReadingControls()",
 		"mountReadingControls(controls);",
 		"clearReadingControls();",
+		"className = 'reading-divider'",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("viewer.html 缺少目录/分页/窄屏契约 %q", want)
 		}
+	}
+	if strings.Contains(html, "reading-collapse") || strings.Contains(html, "syncCollapse") {
+		t.Error("viewer.html 仍包含分页折叠交互")
 	}
 
 	cssBytes, err := web.Static.ReadFile("static/css/viewer.css")
@@ -63,15 +67,24 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 		".floating-tree-outline-list {",
 		"overscroll-behavior: contain;",
 		"max-width: calc(100vw - 16px);",
-		".reading-controls.collapsed > *:not(.reading-collapse) { display: none; }",
+		".reading-bar:not(:empty) {",
+		"pointer-events: none;",
+		".reading-controls {",
+		"border-radius: var(--r-pill);",
+		".reading-divider {",
 		"@media (max-width: 360px)",
-		".floating-tree-titlebar h3 .ft-title { display: none; }",
+		".floating-tree-tab {",
 		"@media (max-width: 420px)",
-		".reading-controls input { width: 3em; padding-inline: 2px; }",
-		"padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));",
+		".reading-controls input { width: 3em;",
+		"env(safe-area-inset-bottom, 0px)",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css 缺少目录/分页/窄屏契约 %q", want)
+		}
+	}
+	for _, banned := range []string{".reading-controls.collapsed", ".reading-collapse", ".reading-bar:not(:empty) { margin-inline:"} {
+		if strings.Contains(css, banned) {
+			t.Errorf("viewer.css 仍残留分页折叠/全宽条带契约 %q", banned)
 		}
 	}
 }
@@ -152,17 +165,26 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	}
 	html := string(tpl)
 	for _, want := range []string{
-		`id="tree-mode-toggle"`,
-		`id="tree-mode-label"`,
+		`id="tree-files-tab"`,
+		`id="tree-outline-tab"`,
+		`role="tablist"`,
+		`role="tab"`,
+		`aria-selected="true"`,
+		`aria-controls="floating-tree-outline"`,
+		`role="tabpanel"`,
 		`id="floating-tree-outline"`,
 		`id="floating-tree-outline-list"`,
 		`id="floating-tree-outline-controls"`,
 		"let treeMode = 'files';",
 		"function initTreeModeToggle()",
 		"function updateTreeModeUI()",
+		"function setTreeMode(mode, focusTab = false)",
 		"function placeReadingControls()",
 		"function clearReadingChrome()",
-		"treeMode = treeMode === 'toc' ? 'files' : 'toc';",
+		"event.key === 'ArrowRight' || event.key === 'ArrowDown'",
+		"event.key === 'ArrowLeft' || event.key === 'ArrowUp'",
+		"event.key === 'Home'",
+		"event.key === 'End'",
 		"if (treeMode === 'toc' && searchOpen) setSearchOpen(false);",
 		"setOutline(entries, entry => focusReadingTarget(area, entry.target));",
 		"setOutline(entries, jumpToLine);",
@@ -170,7 +192,7 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 		"sizeBtn.className = 'reading-page-size';",
 		"setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');",
 		"openPageSizeDialog(sizeBtn)",
-		"controls.append(previous, label, next, sizeBtn, collapse);",
+		"controls.append(previous, label, next, divider, sizeBtn);",
 		"clearReadingChrome();",
 	} {
 		if !strings.Contains(html, want) {
@@ -194,8 +216,11 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 	}
 	css := string(cssBytes)
 	for _, want := range []string{
-		".floating-tree-mode-toggle {",
-		".floating-tree-window.toc-mode .floating-tree-mode-toggle .ft-mode-icon-files { display: block; }",
+		".floating-tree-tabs {",
+		".floating-tree-tab.is-active {",
+		".floating-tree-tab:focus-visible {",
+		".floating-tree-outline-controls .reading-controls {",
+		".reading-controls .reading-page-size {",
 		".floating-tree-outline {",
 		".floating-tree-outline[hidden] { display: none; }",
 		".floating-tree-outline-list {",

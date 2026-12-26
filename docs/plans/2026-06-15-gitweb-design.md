@@ -292,7 +292,7 @@ internal/server ── Gin 路由、认证/会话、文件响应、流式转发�
   - 类型分派：`.html`/`.htm` 用 `fetch` 获取文本后以 `srcdoc` 写入 `<iframe sandbox="allow-same-origin">`（**不加 `allow-scripts`**），并提示“在新标签页打开/查看源码”；图片直接 `<img src>`；其它文本请求 `&preview=auto&per_page=<linesPerPage>`：小文件返回 HTML 片段，长文件返回 `X-Gitweb-Text-Page: 1` 的分页 JSON；源码模式请求 `&preview=source&per_page=<linesPerPage>`。
   - 读取进度：顶部进度条 `#top-progress` 对可流式响应按真实 `Content-Length` 比例推进，无法取得长度或需整体渲染时使用渐近缓动到 80% 并在结束消失。
   - 凭据弹窗 `#auth-modal`：`401` 自动弹出或设置菜单手动打开；支持 token 与用户名/密码；默认存 `sessionStorage`（键 `gitweb_auth_<pathid>`），勾选“保存到浏览器（7 天）”存 `localStorage`（键 `gitweb_auth_saved_<pathid>`，带 `expiresAt`）并同时在 `localStorage`/cookie 中保留；同时写 `gitweb_repo_auth_<pathid>` base64 cookie（`path=/; SameSite=Lax`，https 时 `Secure`；会话 cookie 4 小时、持久 7 天）；清除凭据同时清两处存储与 cookie。
-- **分页与目录 UI 规格**：详见 §8；关键实现为 `createContents`/`renderTextWithPagination`/`renderToc`/`jumpToLine`（`viewer.html:1762-1934`）、`initFloatingTree`/`reconcileViewportLayout`（`viewer.html:2046-3010`）。
+- **分页与大纲 UI 规格**：详见 §8；关键实现为 `createContents`/`renderTextWithPagination`/`renderToc`/`jumpToLine`、双 Tab 的 `initTreeModeToggle`/`setTreeMode`，以及 `initFloatingTree`/`reconcileViewportLayout`。
 
 ---
 
@@ -484,7 +484,7 @@ Provider 错误哨兵（`provider.go:22-30`）与 `classifyFetchError`（`errors
 ### 8.2 前端分页控件（`viewer.html`）
 
 - 默认每页 1000 行，可在设置 → “每页行数（1–5000）”弹窗 `#page-size-dialog` 修改，保存到 `localStorage('gitweb_lines_per_page')`；范围外/非整数拒绝提交；切换后对当前 `.code-container` 派发 `page-size-change` 重新分页。
-- 源码/代码文本渲染为 `.code-container`（带文件标题栏和 `data-line-offset`），页面底部阅读栏 `#reading-bar` 在总页数 >1 时显示 `.reading-controls`：上一页、页码输入/总页数、下一页、折叠按钮；页码输入支持 Enter/blur 校验跳转；折叠后只显示 `⌃ page/total`，`aria-expanded` 同步；翻页后焦点移到代码区且滚动归零。
+- 源码/代码文本渲染为 `.code-container`（带文件标题栏和 `data-line-offset`），总页数 >1 时显示 `.reading-controls`。分页采用居中悬浮胶囊，上一页、页码输入/总页数、下一页和每页行数按钮无框排列，页码输入支持 Enter/blur 校验跳转，翻页后焦点移到代码区且滚动归零。
 - 小文件（HTML 片段，含 `<pre><code>` 的文本）在前端按 `linesPerPage` 本地切分，不产生额外网络请求；大文件走服务端分页 JSON，仅按需请求当前页并缓存当前页/首屏快照；服务端 `truncated` 为真时显示“本页预览已截短。请下载文件查看完整内容。”提示。
 - 图片/HTML iframe 文件不显示分页控件。
 
@@ -494,7 +494,7 @@ Provider 错误哨兵（`provider.go:22-30`）与 `classifyFetchError`（`errors
 - **Markdown 文档**：从渲染后的 `.markdown-body` 中取 `h1..h6`（过滤空白文本）生成目录；每项显示标题文本；层级通过 CSS 变量 `--toc-depth = tag-1` 缩进；点击后关闭目录并 `focusReadingTarget` 滚动到对应标题（考虑 header 高度 +16px）；`Esc` 在目录打开时关闭并把焦点还给 summary。
 - **代码/纯文本与源码模式**：优先使用服务端分页 JSON 返回的 `headings`（大文件），小文件/本地分页用前端启发式按同样规则提取，最多渲染服务端返回的 500 条；每项显示 `标题 · (行号+1)`；点击后若目标行不在当前页，先请求对应页（`floor(line/linesPerPage)+1`），渲染完成后滚动并聚焦到该行（通过字符 offset 的 Range 计算行位置）。
 - **无条目**：不创建目录元素，不占位（`#reading-bar` 为空时 CSS 不显示/不占空间）。
-- **目录与布局**：目录位于阅读栏 `#reading-bar` 内（`.main-content` 底部正常文档流，`:not(:empty)` 时为 flex 项，带安全区 padding/margin）。只有目录、没有分页 `.reading-controls` 时，阅读栏进入紧凑模式（`:not(:has(.reading-controls))`：`justify-content: flex-end`、`padding-block: 0`、`border-top: 0`，只保留右侧紧凑的“目录”summary 入口，不长期占据整行正文空间）。目录默认收起，打开后的列表通过上述 `max-height` 扣除页头、`--reading-bottom` 与阅读栏高度；停靠底部文件树时 `.main-content` 的 `--reading-bottom` 同时作用于 `#reading-bar` 的 `margin-bottom`，目录入口与弹层均在底部停靠列表上方避让；正文区在存在非空阅读栏时通过 `.content-area:has(+ .reading-bar:not(:empty)) { padding-bottom: 24px }` 留出空间。
+- **目录与布局**：目录大纲在浮动面板的 `大纲视图 / Outline` Tab 中呈现，分页控件复用同一份 DOM。文件列表模式下，分页是避让停靠面板与安全区的居中悬浮胶囊，外层 `#reading-bar` 不接收指针事件，正文只在多页时增加底部滚动缓冲。大纲模式下分页控件迁入面板底栏，正文底部零占位。
 
 ---
 
@@ -586,7 +586,7 @@ go vet ./...
 
 - 320px 窄屏与桌面：首页注册、站点列表浮层搜索/翻页；viewer 文件树展开/搜索/拖拽/停靠/缩小、设置菜单与中英/主题切换（宽度 <480px 时应默认底部停靠；首次访问默认迷你浮岛并弹气泡）。
 - 横竖屏与窗口 resize：横→竖、竖→横、窗口 resize 后文件树均应可见且可操作；停靠态自动按 `prefersBottomDock()`/`landscapeDockSide` 重排（横→竖改底部、竖→横恢复原侧栏或默认左侧），展开浮窗与迷你浮岛被钳制在可视区且不覆盖用户保存尺寸；停靠底部时正文与阅读栏均被 `--reading-bottom` 让开。
-- 文件查看：Markdown 渲染与目录（默认收起、`aria-expanded` 同步、Esc 关闭、点击条目关闭并跳转、弹层顶边不越过页头/底停靠列表）、代码/纯文本大文件分页（每页行数修改、翻页折叠、源码模式）、`.html` 沙箱 iframe（脚本不执行）、图片、CSV/TSV 表格、`?embed=1`、`?raw=1`。
+- 文件查看：Markdown 渲染与大纲 Tab（`role=tablist/tab/tabpanel`、`aria-selected`、方向键/Home/End、点击条目跳转）、代码/纯文本大文件分页（每页行数修改、悬浮分页胶囊、源码模式）、`.html` 沙箱 iframe（脚本不执行）、图片、CSV/TSV 表格、`?embed=1`、`?raw=1`。
 - 私有仓库：点击凭据弹窗 / 401 自动弹窗、token 与 Basic、保存 7 天/仅会话、清除凭据、预置凭据访问。
 - 访问密码：未登录跳转登录页、redirect 只回站内、错误密码计数/锁定、登出后不能访问。
 

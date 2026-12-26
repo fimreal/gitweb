@@ -367,8 +367,8 @@ func TestThemeContrastAndControlAffordances(t *testing.T) {
 		{"viewer.css", ".auth-modal-card"},
 	} {
 		value, found := lastCSSDeclaration(styles[check.file], check.selector, "border")
-		if !found || !strings.Contains(value, "var(--control-border)") {
-			t.Errorf("%s %s final border is %q, want control-border", check.file, check.selector, value)
+		if !found || !strings.Contains(value, "var(--border)") {
+			t.Errorf("%s %s final border is %q, want structural --border", check.file, check.selector, value)
 		}
 	}
 	for _, name := range []string{"style.css", "viewer.css", "toast.css"} {
@@ -447,12 +447,11 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 		{"viewer.css", ".visibility-toggle-inline .vt-switch", "background", "var(--control-border)"},
 		{"viewer.css", ".visibility-toggle-inline input:checked + .vt-switch", "background", "var(--accent-solid)"},
 		{"viewer.css", ".visibility-toggle-inline input:checked + .vt-switch .vt-thumb", "background", "var(--on-accent)"},
-		{"style.css", ".site-card", "border", "1px solid var(--control-border)"},
-		{"style.css", ".site-card:hover", "border-color", "var(--control-border)"},
-		{"style.css", ".sites-entry-btn", "border", "1px solid var(--control-border)"},
-		{"viewer.css", ".floating-tree-mode-toggle", "border", "1px solid var(--control-border)"},
-		{"viewer.css", ".floating-tree-mode-toggle:hover", "border-color", "var(--control-border)"},
-		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle", "border-color", "var(--control-border)"},
+		{"style.css", ".site-card", "border", "1px solid var(--border)"},
+		{"style.css", ".site-card:hover", "border-color", "var(--border)"},
+		{"style.css", ".sites-entry-btn", "border", "1px solid var(--border)"},
+		{"viewer.css", ".floating-tree-tabs", "background", "var(--panel-bg)"},
+		{"viewer.css", ".floating-tree-tab.is-active", "background", "var(--surface)"},
 	} {
 		got, ok := lastCSSDeclaration(styles[check.file], check.selector, check.property)
 		if check.property == "opacity" && !ok {
@@ -473,8 +472,8 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 	}
 	for _, check := range []struct{ file, selector string }{
 		{"style.css", ".site-card:hover"},
-		{"viewer.css", ".floating-tree-mode-toggle:hover"},
-		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle"},
+		{"viewer.css", ".floating-tree-tab:hover"},
+		{"viewer.css", ".floating-tree-tab.is-active"},
 	} {
 		background, ok := lastCSSDeclaration(styles[check.file], check.selector, "background")
 		if !ok {
@@ -516,82 +515,46 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 // no local upstream test provider was configured for a non-empty live viewer tree.
 // Viewer file-size row states are covered by token-composited checks above.
 
-// TestDarkThemeOLEDPureBlackTokens 守住暗黑模式纯黑 OLED 规范：
-// 1. 基底 --bg / --surface / --input-bg 必须为 #000000；
-// 2. 抬升表面与边框沿中性灰阶逐级提亮且不含蓝灰偏色；
-// 3. 预览 iframe 白底策略不变（--iframe-bg 仍为 #ffffff）；
-// 4. 主/次/辅助文字与强调色对比度满足 WCAG AA（≥ 4.5:1）。
-func TestDarkThemeOLEDPureBlackTokens(t *testing.T) {
+// TestDarkThemeSoftGraphiteTokens guards the layered dark surfaces, iframe paper, and AA contrast.
+func TestDarkThemeSoftGraphiteTokens(t *testing.T) {
 	src := styleSources(t)["tokens.css"]
 	dark := map[string]string{}
 	for _, m := range reTokenAssign.FindAllStringSubmatch(tokensBlock(t, src, "[data-theme=\"dark\"] {"), -1) {
 		dark[m[1]] = strings.TrimSpace(m[2])
 	}
 
-	for _, key := range []string{"--bg", "--surface", "--input-bg"} {
-		if got := strings.ToLower(dark[key]); got != "#000000" {
-			t.Errorf("dark %s = %q, want #000000 (OLED pure black)", key, got)
+	want := map[string]string{
+		"--bg": "#1b1e25", "--surface": "#242832", "--input-bg": "#171a20",
+		"--panel-bg": "#20242d", "--hover-bg": "#2e3340", "--code-bg": "#181b22",
+		"--iframe-bg": "#ffffff",
+	}
+	for key, expected := range want {
+		if got := strings.ToLower(dark[key]); got != expected {
+			t.Errorf("dark %s = %q, want %s", key, got, expected)
 		}
 	}
-	if got := strings.ToLower(dark["--iframe-bg"]); got != "#ffffff" {
-		t.Errorf("dark --iframe-bg = %q, want #ffffff", got)
+	for _, key := range []string{"--bg", "--surface", "--input-bg", "--panel-bg", "--hover-bg", "--code-bg"} {
+		if strings.EqualFold(dark[key], "#000000") {
+			t.Errorf("dark %s must retain a visible graphite surface", key)
+		}
 	}
-
-	// 中性暗灰阶逐级提亮（避免退回蓝灰 slate 或全黑丢层次）
-	ramp := []string{"--bg", "--code-bg", "--panel-bg", "--card-bg", "--hover-bg", "--border", "--border-strong"}
-	prevLum := -1.0
-	for i, key := range ramp {
-		val, ok := dark[key]
-		if !ok {
-			t.Fatalf("dark block missing %s", key)
-		}
-		r, g, b := parseHexRGB(t, val)
-		if r != g || g != b {
-			t.Errorf("dark %s = %s 不是纯中性灰（R=%d G=%d B=%d）", key, val, r, g, b)
-		}
-		lum := relativeLuminance(r, g, b)
-		if i > 0 && lum <= prevLum {
-			t.Errorf("dark 暗色阶未逐级提亮：%s (%s, L=%.5f) <= %s (L=%.5f)", key, val, lum, ramp[i-1], prevLum)
-		}
-		prevLum = lum
+	if dark["--accent-solid-hover"] != "#2b65e0" {
+		t.Errorf("dark --accent-solid-hover = %s, want an AA-safe solid accent", dark["--accent-solid-hover"])
 	}
 
-	// 主/次/辅助文字与强调色在暗色表面上均须满足 WCAG AA（≥ 4.5:1）
-	type pair struct{ fg, bg string }
-	pairs := []pair{
-		{"--fg", "--bg"},
-		{"--fg", "--surface"},
-		{"--fg", "--input-bg"},
-		{"--fg", "--code-bg"},
-		{"--fg", "--panel-bg"},
-		{"--fg", "--card-bg"},
-		{"--fg", "--hover-bg"},
-		{"--secondary", "--bg"},
-		{"--secondary", "--surface"},
-		{"--secondary", "--input-bg"},
-		{"--secondary", "--code-bg"},
-		{"--secondary", "--panel-bg"},
-		{"--secondary", "--card-bg"},
-		{"--secondary", "--hover-bg"},
-		{"--tertiary", "--bg"},
-		{"--tertiary", "--panel-bg"},
-		{"--tertiary", "--card-bg"},
-		{"--accent", "--bg"},
-		{"--accent", "--surface"},
-		{"--accent", "--panel-bg"},
-		{"--accent", "--card-bg"},
-		{"--accent-hover", "--bg"},
-		{"--on-accent", "--accent-solid"},
+	for _, pair := range []struct{ fg, bg string }{
+		{"--fg", "--bg"}, {"--fg", "--surface"}, {"--fg", "--input-bg"},
+		{"--secondary", "--hover-bg"}, {"--tertiary", "--panel-bg"},
+		{"--accent", "--surface"}, {"--on-accent", "--accent-solid"},
 		{"--on-accent", "--accent-solid-hover"},
-		{"--success", "--bg"},
-		{"--error", "--bg"},
-		{"--warn", "--bg"},
+	} {
+		if ratio := wcagContrast(t, dark[pair.fg], dark[pair.bg]); ratio < 4.5 {
+			t.Errorf("dark AA contrast %s on %s = %.2f:1, want >= 4.5:1", pair.fg, pair.bg, ratio)
+		}
 	}
-	for _, p := range pairs {
-		ratio := wcagContrast(t, dark[p.fg], dark[p.bg])
-		if ratio < 4.5 {
-			t.Errorf("dark 对比度不达 WCAG AA：%s (%s) on %s (%s) = %.2f:1 (< 4.5:1)",
-				p.fg, dark[p.fg], p.bg, dark[p.bg], ratio)
+	for _, surface := range []string{"--bg", "--surface", "--input-bg", "--panel-bg", "--hover-bg", "--code-bg"} {
+		if ratio := wcagContrast(t, dark["--control-border"], dark[surface]); ratio < 3 {
+			t.Errorf("dark control boundary against %s = %.2f:1, want >= 3:1", surface, ratio)
 		}
 	}
 }

@@ -10,19 +10,18 @@
     <!-- 浮动文件树窗口：可拖动 / 可缩放 / 可缩为迷你浮岛（贴边吸附） -->
     <div class="floating-tree-window" id="floating-tree-window">
         <div class="floating-tree-titlebar" id="floating-tree-titlebar">
-            <h3>
-                <svg class="ft-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
-                </svg>
-                <span class="ft-title" id="tree-title" data-en="Files" data-zh="文件目录">文件目录</span>
-                <button class="floating-tree-mode-toggle" id="tree-mode-toggle" type="button"
-                        title="切换到目录大纲" data-en-title="Switch to contents outline" data-zh-title="切换到目录大纲"
-                        aria-label="切换到目录大纲" aria-pressed="false">
-                    <svg class="ft-mode-icon-contents" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M4 12h16M4 18h7"/><path d="M19 4.5v3M17.5 6h3"/></svg>
-                    <svg class="ft-mode-icon-files" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-                    <span class="ft-mode-label" id="tree-mode-label" data-en="Contents" data-zh="目录">目录</span>
+            <div class="floating-tree-tabs" role="tablist" aria-label="File navigation" data-en-aria="File navigation" data-zh-aria="文件导航">
+                <button class="floating-tree-tab is-active" id="tree-files-tab" type="button" role="tab"
+                        aria-selected="true" aria-controls="floating-tree-content" tabindex="0">
+                    <svg class="ft-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                    <span data-en="Files" data-zh="文件列表">文件列表</span>
                 </button>
-            </h3>
+                <button class="floating-tree-tab" id="tree-outline-tab" type="button" role="tab"
+                        aria-selected="false" aria-controls="floating-tree-outline" tabindex="-1">
+                    <svg class="ft-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M4 12h16M4 18h7"/></svg>
+                    <span data-en="Outline" data-zh="大纲视图">大纲视图</span>
+                </button>
+            </div>
             <div class="floating-tree-controls">
                 <!-- 停靠方向切换按钮：仅 docked 态显示，点击弹菜单切左/底/右 -->
                 <button class="dock-switch-btn floating-tree-btn" id="dock-switch-btn" type="button" title="切换停靠位置" data-en-title="Switch dock side" data-zh-title="切换停靠位置" aria-label="切换停靠位置" style="display:none;">
@@ -62,11 +61,11 @@
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
             </svg>
         </div>
-        <div class="floating-tree-content" id="floating-tree-content">
+        <div class="floating-tree-content" id="floating-tree-content" role="tabpanel" aria-labelledby="tree-files-tab">
             <div class="tree-loading" data-en="Loading..." data-zh="加载中...">加载中...</div>
         </div>
         <!-- 目录大纲模式：复用当前文件的 headings/大纲跳转；底部承载分页/每页行数设置（仅多页时显示） -->
-        <div class="floating-tree-outline" id="floating-tree-outline" hidden>
+        <div class="floating-tree-outline" id="floating-tree-outline" role="tabpanel" aria-labelledby="tree-outline-tab" hidden>
             <div class="floating-tree-outline-list" id="floating-tree-outline-list"></div>
             <div class="floating-tree-outline-controls" id="floating-tree-outline-controls"></div>
         </div>
@@ -1922,12 +1921,12 @@
     function placeReadingControls() {
         const bar = document.getElementById('reading-bar');
         const footer = document.getElementById('floating-tree-outline-controls');
+        const main = document.querySelector('.main-content');
         if (footer) footer.replaceChildren();
         if (bar) bar.replaceChildren();
-        if (!outlineControls) return;
         const target = treeMode === 'toc' ? footer : bar;
-        if (target === footer && outlineControls.__resetCollapse) outlineControls.__resetCollapse();
-        if (target) target.append(outlineControls);
+        if (target && outlineControls) target.append(outlineControls);
+        if (main) main.classList.toggle('has-reading-controls', Boolean(outlineControls && treeMode === 'files'));
     }
 
     function mountReadingControls(controls) {
@@ -1942,6 +1941,7 @@
     }
 
     function clearReadingChrome() {
+        document.querySelector('.main-content')?.classList.remove('has-reading-controls');
         outlineControls = null;
         outlineToc = null;
         outlineEntries = [];
@@ -1954,50 +1954,48 @@
         const win = document.getElementById('floating-tree-window');
         const content = document.getElementById('floating-tree-content');
         const outline = document.getElementById('floating-tree-outline');
-        if (!win || !content || !outline) return;
+        const filesTab = document.getElementById('tree-files-tab');
+        const outlineTab = document.getElementById('tree-outline-tab');
+        if (!win || !content || !outline || !filesTab || !outlineTab) return;
         const isToc = treeMode === 'toc';
         win.classList.toggle('toc-mode', isToc);
         content.hidden = isToc;
         outline.hidden = !isToc;
-        const title = document.getElementById('tree-title');
-        if (title) {
-            const en = isToc ? 'Contents' : 'Files';
-            const zh = isToc ? '目录' : '文件目录';
-            title.dataset.en = en;
-            title.dataset.zh = zh;
-            title.textContent = currentLang === 'zh' ? zh : en;
-        }
-        const label = document.getElementById('tree-mode-label');
-        if (label) {
-            const en = isToc ? 'Files' : 'Contents';
-            const zh = isToc ? '文件' : '目录';
-            label.dataset.en = en;
-            label.dataset.zh = zh;
-            label.textContent = currentLang === 'zh' ? zh : en;
-        }
-        const toggle = document.getElementById('tree-mode-toggle');
-        if (toggle) {
-            const en = isToc ? 'Switch to file list' : 'Switch to contents outline';
-            const zh = isToc ? '切换到文件列表' : '切换到目录大纲';
-            toggle.dataset.enTitle = en;
-            toggle.dataset.zhTitle = zh;
-            toggle.title = currentLang === 'zh' ? zh : en;
-            toggle.setAttribute('aria-label', toggle.title);
-            toggle.setAttribute('aria-pressed', isToc ? 'true' : 'false');
-        }
+        filesTab.classList.toggle('is-active', !isToc);
+        outlineTab.classList.toggle('is-active', isToc);
+        filesTab.setAttribute('aria-selected', String(!isToc));
+        outlineTab.setAttribute('aria-selected', String(isToc));
+        filesTab.tabIndex = isToc ? -1 : 0;
+        outlineTab.tabIndex = isToc ? 0 : -1;
         placeReadingControls();
         renderOutlinePanel();
     }
 
-    function initTreeModeToggle() {
-        const toggle = document.getElementById('tree-mode-toggle');
-        if (!toggle) return;
+    function setTreeMode(mode, focusTab = false) {
+        treeMode = mode === 'toc' ? 'toc' : 'files';
+        if (treeMode === 'toc' && searchOpen) setSearchOpen(false);
         updateTreeModeUI();
-        toggle.addEventListener('click', event => {
-            event.stopPropagation();
-            treeMode = treeMode === 'toc' ? 'files' : 'toc';
-            if (treeMode === 'toc' && searchOpen) setSearchOpen(false);
-            updateTreeModeUI();
+        if (focusTab) document.getElementById(treeMode === 'toc' ? 'tree-outline-tab' : 'tree-files-tab')?.focus();
+    }
+
+    function initTreeModeToggle() {
+        const filesTab = document.getElementById('tree-files-tab');
+        const outlineTab = document.getElementById('tree-outline-tab');
+        if (!filesTab || !outlineTab) return;
+        updateTreeModeUI();
+        const tabs = [filesTab, outlineTab];
+        tabs.forEach((tab, index) => {
+            tab.addEventListener('click', event => { event.stopPropagation(); setTreeMode(tab === outlineTab ? 'toc' : 'files', true); });
+            tab.addEventListener('keydown', event => {
+                let next = -1;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index + tabs.length - 1) % tabs.length;
+                if (event.key === 'Home') next = 0;
+                if (event.key === 'End') next = tabs.length - 1;
+                if (next < 0) return;
+                event.preventDefault();
+                setTreeMode(next === 1 ? 'toc' : 'files', true);
+            });
         });
     }
 
@@ -2019,7 +2017,6 @@
         const lines = raw.replace(/\r\n?/g, '\n').split('\n');
         if (lines.length > 1 && lines.at(-1) === '') lines.pop();
         let page = 1;
-        let collapsed = false;
         let requestID = 0;
         let current = null;
         let snapshot = remote?.first;
@@ -2087,16 +2084,6 @@
                 const sizeBtn = document.createElement('button'); sizeBtn.type = 'button'; sizeBtn.className = 'reading-page-size';
                 setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');
                 sizeBtn.addEventListener('click', () => openPageSizeDialog(sizeBtn));
-                const collapse = document.createElement('button'); collapse.type = 'button'; collapse.className = 'reading-collapse';
-                const syncCollapse = () => {
-                    controls.classList.toggle('collapsed', collapsed);
-                    collapse.textContent = collapsed ? '⌃ ' + page + '/' + total : '⌄';
-                    collapse.setAttribute('aria-expanded', String(!collapsed));
-                    if (collapsed) setReadingLabel(collapse, 'Expand page navigation', '展开分页栏', true);
-                    else setReadingLabel(collapse, 'Collapse page navigation', '收起分页栏', true);
-                };
-                syncCollapse();
-                controls.__resetCollapse = () => { if (collapsed) { collapsed = false; syncCollapse(); } };
                 previous.addEventListener('click', () => renderPage(page - 1, true)); next.addEventListener('click', () => renderPage(page + 1, true));
                 const validate = () => {
                     const value = Number(input.value);
@@ -2104,8 +2091,8 @@
                     input.value = page;
                 };
                 input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); validate(); } }); input.addEventListener('blur', validate);
-                collapse.addEventListener('click', () => { collapsed = !collapsed; syncCollapse(); });
-                controls.append(previous, label, next, sizeBtn, collapse);
+                const divider = document.createElement('span'); divider.className = 'reading-divider'; divider.setAttribute('aria-hidden', 'true');
+                controls.append(previous, label, next, divider, sizeBtn);
                 mountReadingControls(controls);
             } else {
                 clearReadingControls();
