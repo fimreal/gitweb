@@ -271,12 +271,6 @@ func TestViewerSettingsPageSizeContracts(t *testing.T) {
 		}
 	}
 
-	for _, want := range []string{} {
-		if !strings.Contains(html, want) {
-			t.Errorf("viewer.html 缺少 QEST-353 菜单焦点契约 %q", want)
-		}
-	}
-
 	for _, want := range []string{
 		"top: calc(100% + 8px);",
 		"width: min(248px, calc(100vw - 16px));",
