@@ -58,7 +58,7 @@
         .login-form input[type="password"] {
             width: 100%;
             padding: 12px 14px;
-            border: 1px solid var(--border);
+            border: 1px solid var(--control-border);
             border-radius: var(--r-sm);
             background: var(--input-bg);
             color: var(--fg);
@@ -68,12 +68,12 @@
             transition: border-color .15s, box-shadow .15s;
         }
         .login-form input[type="password"]:focus-visible {
-            outline: 2px solid var(--accent-solid);
+            outline: 2px solid var(--focus-ring);
             outline-offset: 2px;
         }
         .login-form input[type="password"]:focus {
             border-color: var(--accent);
-            box-shadow: 0 0 0 3px var(--accent-soft);
+            box-shadow: none;
         }
         .login-form button[type="submit"] {
             width: 100%;
@@ -131,7 +131,13 @@
 
     <script>
     (function () {
-        var currentLang = localStorage.getItem('lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en');
+        var currentLang = (function () {
+            try {
+                return localStorage.getItem('lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en');
+            } catch (_) {
+                return navigator.language.startsWith('zh') ? 'zh' : 'en';
+            }
+        })();
 
         function applyLang(lang) {
             document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
@@ -154,7 +160,7 @@
                 btn.title = currentLang === 'en' ? 'Switch language' : '切换语言';
                 btn.addEventListener('click', function () {
                     currentLang = currentLang === 'en' ? 'zh' : 'en';
-                    localStorage.setItem('lang', currentLang);
+                    try { localStorage.setItem('lang', currentLang); } catch (_) { /* Keep the current page language. */ }
                     applyLang(currentLang);
                     btn.textContent = currentLang === 'en' ? '中' : 'EN';
                     btn.title = currentLang === 'en' ? 'Switch language' : '切换语言';

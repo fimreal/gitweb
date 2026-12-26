@@ -44,7 +44,7 @@ body {
     width: 40px;
     height: 40px;
     border-radius: 50%;
-    border: 1px solid var(--theme-control-border);
+    border: 1px solid var(--control-border);
     background: var(--surface);
     color: var(--fg);
     cursor: pointer;
@@ -64,7 +64,7 @@ body {
     border-color: var(--accent-solid);
 }
 .icon-btn:focus-visible {
-    outline: 2px solid var(--accent-solid);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 .icon-btn:active { transform: translateY(0) scale(0.96); }
@@ -134,7 +134,8 @@ body {
 /* 聚焦态：输入框获得焦点时卡片整体加一圈光环（用 :has() 纯 CSS 实现） */
 .input-card:has(.main-input:focus) {
     border-color: var(--accent);
-    box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow-md);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 3px;
 }
 
 /* ---------- 胶囊输入框：输入 + 按钮一体化 ---------- */
@@ -144,14 +145,16 @@ body {
     gap: 0;
     margin-bottom: 0.85rem;
     background: var(--input-bg);
-    border: 1.5px solid var(--border-strong);
+    border: 1.5px solid var(--control-border);
     border-radius: var(--r-pill);
     padding: 4px 4px 4px 1rem;
     transition: border-color 0.22s var(--ease-apple), box-shadow 0.22s var(--ease-apple), background 0.22s var(--ease-apple);
 }
 .input-wrapper:focus-within {
     border-color: var(--accent);
-    box-shadow: 0 0 0 4px var(--accent-soft);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: none;
     background: var(--bg);
 }
 
@@ -167,7 +170,7 @@ body {
     outline: none;
     min-width: 0;
 }
-.main-input::placeholder { color: var(--secondary); opacity: 0.7; }
+.main-input::placeholder { color: var(--secondary); }
 .main-input:focus {
     border-color: transparent;
     box-shadow: none;
@@ -216,7 +219,11 @@ body {
     opacity: 0.8;
 }
 .advanced-options summary:hover { color: var(--accent); opacity: 1; background: var(--accent-soft); }
-.advanced-options[open] summary { color: var(--fg); opacity: 0.75; }
+.advanced-options summary:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+.advanced-options[open] summary { color: var(--fg); opacity: 1; }
 .advanced-options[open] summary .ao-chevron { transform: rotate(90deg); }
 
 /* 展开抽屉：grid 0fr→1fr 撑开（不动画 height），自然融合 */
@@ -246,7 +253,7 @@ body {
 }
 .compact-input {
     padding: 0.55rem 0.85rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-sm);
     background: var(--bg);
     color: var(--fg);
@@ -254,11 +261,11 @@ body {
     font-family: inherit;
     transition: border-color 0.2s var(--ease-apple), box-shadow 0.2s var(--ease-apple);
 }
-.compact-input::placeholder { color: var(--secondary); opacity: 0.6; }
-.compact-input:focus {
-    outline: none;
+.compact-input::placeholder { color: var(--secondary); }
+.compact-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* 可见性开关：iOS 风格 toggle */
@@ -300,7 +307,7 @@ body {
 }
 .switch input:checked ~ .switch-track { background: var(--accent); }
 .switch input:checked ~ .switch-track .switch-thumb { transform: translateX(16px); }
-.switch input:focus-visible ~ .switch-track { box-shadow: 0 0 0 3px var(--accent-soft); }
+.switch input:focus-visible ~ .switch-track { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 
 .auth-hint {
     font-size: 0.72rem;
@@ -555,10 +562,11 @@ pre {
 }
 /* 搜索框改用 type=search（浏览器据此不当作凭据字段），收掉原生清除叉保持原样 */
 .sites-panel-search .main-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-.sites-panel-search .main-input:focus {
+.sites-panel-search .main-input:focus-visible {
     background: var(--bg);
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
 }
 
 .sites-panel-list { flex: 1; overflow-y: auto; padding: 12px 18px; }
@@ -586,9 +594,10 @@ pre {
     border-radius: var(--r-sm); color: var(--fg); font-size: 0.929rem;
     font-variant-numeric: tabular-nums;
 }
-.pager-input:focus {
-    outline: none; border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+.pager-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-color: var(--accent);
 }
 
 @media (prefers-reduced-motion: reduce) {

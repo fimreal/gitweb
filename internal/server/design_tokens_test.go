@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"io/fs"
 	"math"
 	"regexp"
@@ -235,6 +236,116 @@ func wcagContrast(t *testing.T, fgHex, bgHex string) float64 {
 		l1, l2 = l2, l1
 	}
 	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func parseColorToken(t *testing.T, value string) (uint8, uint8, uint8, float64) {
+	t.Helper()
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "#") {
+		r, g, b := parseHexRGB(t, value)
+		return r, g, b, 1
+	}
+	matches := regexp.MustCompile(`^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$`).FindStringSubmatch(value)
+	if matches == nil {
+		t.Fatalf("unsupported color token %q", value)
+	}
+	channels := [3]uint8{}
+	for i := range channels {
+		v, err := strconv.ParseFloat(matches[i+1], 64)
+		if err != nil || v < 0 || v > 255 {
+			t.Fatalf("invalid color channel in %q", value)
+		}
+		channels[i] = uint8(math.Round(v))
+	}
+	alpha := 1.0
+	if matches[4] != "" {
+		var err error
+		alpha, err = strconv.ParseFloat(matches[4], 64)
+		if err != nil || alpha < 0 || alpha > 1 {
+			t.Fatalf("invalid alpha in %q", value)
+		}
+	}
+	return channels[0], channels[1], channels[2], alpha
+}
+
+func compositeColor(t *testing.T, foreground, background string) string {
+	t.Helper()
+	fr, fg, fb, alpha := parseColorToken(t, foreground)
+	br, bg, bb, _ := parseColorToken(t, background)
+	blend := func(f, b uint8) uint8 { return uint8(math.Round(float64(f)*alpha + float64(b)*(1-alpha))) }
+	return fmt.Sprintf("#%02x%02x%02x", blend(fr, br), blend(fg, bg), blend(fb, bb))
+}
+
+func testSemanticContrast(t *testing.T, selector string, values map[string]string, foreground, tint, base string) {
+	t.Helper()
+	background := compositeColor(t, values[tint], values[base])
+	ratio := wcagContrast(t, values[foreground], background)
+	if ratio < 4.5 {
+		t.Errorf("%s %s on composited %s over %s = %.2f:1, want >= 4.5:1", selector, foreground, tint, base, ratio)
+	}
+}
+
+// TestThemeContrastAndControlAffordances guards rendered text, semantic feedback,
+// control boundaries, and focus rings in both themes, including translucent surfaces.
+func TestThemeContrastAndControlAffordances(t *testing.T) {
+	src := styleSources(t)["tokens.css"]
+	blocks := map[string]map[string]string{}
+	for _, selector := range []string{":root {", "[data-theme=\"dark\"] {"} {
+		values := map[string]string{}
+		for _, m := range reTokenAssign.FindAllStringSubmatch(tokensBlock(t, src, selector), -1) {
+			values[m[1]] = strings.TrimSpace(m[2])
+		}
+		blocks[selector] = values
+	}
+
+	for selector, values := range blocks {
+		for _, key := range []string{"--fg", "--secondary", "--tertiary", "--accent", "--success", "--error", "--warn"} {
+			for _, surface := range []string{"--bg", "--surface", "--input-bg", "--panel-bg", "--card-bg", "--code-bg"} {
+				ratio := wcagContrast(t, values[key], values[surface])
+				if ratio < 4.5 {
+					t.Errorf("%s %s on %s = %.2f:1, want >= 4.5:1", selector, key, surface, ratio)
+				}
+			}
+		}
+		for _, surface := range []string{"--bg", "--surface", "--input-bg", "--panel-bg", "--card-bg", "--code-bg", "--hover-bg"} {
+			for _, boundary := range []string{"--control-border", "--focus-ring"} {
+				ratio := wcagContrast(t, values[boundary], values[surface])
+				if ratio < 3 {
+					t.Errorf("%s %s against %s = %.2f:1, want >= 3:1", selector, boundary, surface, ratio)
+				}
+			}
+		}
+		testSemanticContrast(t, selector, values, "--success", "--success-soft", "--bg")
+		testSemanticContrast(t, selector, values, "--error", "--error-soft", "--surface")
+	}
+
+	styles := styleSources(t)
+	for _, name := range []string{"style.css", "viewer.css", "toast.css"} {
+		if !strings.Contains(styles[name], "outline: 2px solid var(--focus-ring)") {
+			t.Errorf("%s has no solid token-based keyboard focus ring", name)
+		}
+	}
+	if strings.Contains(styles["viewer.css"], "opacity: var(--line-gutter-opacity)") || strings.Contains(styles["tokens.css"], "--line-gutter-opacity") {
+		t.Error("line number text must not be dimmed with whole-element opacity")
+	}
+	if strings.Contains(styles["style.css"], ".main-input::placeholder { color: var(--secondary); opacity:") || strings.Contains(styles["viewer.css"], ".ft-search-input::placeholder { color: var(--secondary); opacity:") {
+		t.Error("placeholder text must use the full-contrast secondary text token")
+	}
+	if strings.Contains(styles["viewer.css"], "border: 1px solid var(--border);\n    border: 1px solid") ||
+		(strings.Contains(styles["viewer.css"], ".auth-modal-card {") && strings.Contains(styles["viewer.css"], ".auth-modal-card {\n    background: var(--bg);\n    border: 1px solid var(--border);")) {
+		t.Error("viewer dialog final border must not be silently overridden")
+	}
+	if !strings.Contains(styles["viewer.css"], ".reading-controls button:focus-visible, .reading-controls input:focus-visible") ||
+		!strings.Contains(styles["viewer.css"], ".page-size-actions button:focus-visible, .viewer-toc-item:focus-visible") {
+		t.Error("viewer pagination and dialog controls need visible focus rings")
+	}
+	if !strings.Contains(styles["style.css"], ".pager-input:focus-visible") ||
+		!strings.Contains(styles["style.css"], ".sites-panel-search .main-input:focus-visible") {
+		t.Error("home pagination and site search inputs need visible keyboard focus")
+	}
+	if !strings.Contains(styles["viewer.css"], ".auth-form select:focus-visible, .auth-form input:focus-visible") {
+		t.Error("credential fields need a visible keyboard focus ring")
+	}
 }
 
 // TestDarkThemeOLEDPureBlackTokens 守住暗黑模式纯黑 OLED 规范：

@@ -14,11 +14,13 @@
     --surface: #ffffff;
     --fg: #0f172a;
     --secondary: #475569;
-    --tertiary: #64748b;
+    --tertiary: #596579;
     --border: #e2e8f0;
     /* 直接落在页面底色上的控件（圆形按钮、气泡）需要更明确的一道边界，
        否则暗色下 --border 与 --surface 同阶、控件像被吞掉。 */
     --border-strong: #cbd5e1;
+    --control-border: #64748b;
+    --focus-ring: #1d4ed8;
     --panel-bg: #f8fafc;
     --hover-bg: #f1f5f9;
     --input-bg: #f8fafc;
@@ -41,8 +43,8 @@
     --accent-solid-hover: #1d4ed8;
     --accent-soft: rgba(37, 99, 235, 0.08);
     --on-accent: #ffffff;
-    --success: #059669;
-    --error: #dc2626;
+    --success: #047857;
+    --error: #b91c1c;
     --warn: #92400e;
     --success-soft: rgba(5, 150, 105, 0.08);
     --success-border: rgba(5, 150, 105, 0.32);
@@ -56,8 +58,6 @@
        两种主题下都保持白色，不跟页面走。 */
     --iframe-bg: #ffffff;
     --logo-mark: #2563eb;
-    --line-gutter-opacity: 0.55;
-    --theme-control-border: #cbd5e1;
 
     /* ---------- 圆角：一组紧凑刻度 ----------
        原先 10/14/18/22 与 8/12/16/20 两套并存，工程工具风偏紧。 */
@@ -99,6 +99,8 @@
     --tertiary: #808080;
     --border: #262626;
     --border-strong: #5a5a5a;
+    --control-border: #737373;
+    --focus-ring: #60a5fa;
     --panel-bg: #111111;
     --hover-bg: #1f1f1f;
     /* 输入框保持纯黑，在卡片/面板内以「凹陷 + 明确边界」区分字段 */
@@ -126,14 +128,12 @@
     --knob: #f5f5f5;
     --iframe-bg: #ffffff; /* 与浅色同值：预览 iframe 刻意不跟主题，见 :root 处注释 */
     --logo-mark: #93c5fd;
-    --line-gutter-opacity: 0.5;
-    --theme-control-border: #5a5a5a;
 
-    /* 纯黑底上纯黑投影不可见：大浮层补极淡中性外沿，维持弹出层级边界 */
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.60);
-    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.72);
-    --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.84), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    /* 纯黑底上纯黑投影不可见：以浅色投影搭配控件边界，维持浮层层级。 */
+    --shadow-sm: 0 1px 2px rgba(255, 255, 255, 0.04), 0 1px 3px rgba(255, 255, 255, 0.02);
+    --shadow-md: 0 4px 12px rgba(255, 255, 255, 0.05), 0 2px 4px rgba(255, 255, 255, 0.02);
+    --shadow-lg: 0 12px 28px rgba(255, 255, 255, 0.06), 0 4px 10px rgba(255, 255, 255, 0.03);
+    --shadow-xl: 0 24px 56px rgba(255, 255, 255, 0.07), 0 8px 20px rgba(255, 255, 255, 0.04);
 }
 
 /* ---------- 全局基线 ----------

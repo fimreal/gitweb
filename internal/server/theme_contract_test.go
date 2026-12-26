@@ -62,8 +62,22 @@ func TestThemeContract(t *testing.T) {
 			}
 			switch page.name {
 			case "viewer.html":
-				if !strings.Contains(html, `id="theme-toggle-viewer" data-theme-toggle`) {
-					t.Error("viewer theme menu item is not registered with the shared theme loader")
+				if !strings.Contains(html, `id="theme-toggle-viewer" data-theme-toggle role="menuitem" type="button"`) {
+					t.Error("viewer theme item is not registered as a menu item")
+				}
+				tagStart := strings.Index(html, `id="theme-toggle-viewer"`)
+				if tagStart < 0 {
+					t.Fatal("viewer theme menu item was not rendered")
+				}
+				tagEnd := strings.Index(html[tagStart:], ">")
+				if tagEnd < 0 {
+					t.Fatal("viewer theme menu item tag is unterminated")
+				}
+				if strings.Contains(html[tagStart:tagStart+tagEnd], "aria-pressed") {
+					t.Error("role=menuitem must not expose unsupported aria-pressed state")
+				}
+				if !strings.Contains(html, "themeLabel") || !strings.Contains(html, "currently dark") {
+					t.Error("viewer theme accessible name must include resolved mode when following system")
 				}
 			case "error.html":
 				if !strings.Contains(html, `id="theme-toggle-error"`) || !strings.Contains(html, `data-theme-toggle`) {
