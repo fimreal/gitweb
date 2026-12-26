@@ -450,9 +450,9 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 		{"style.css", ".site-card", "border", "1px solid var(--control-border)"},
 		{"style.css", ".site-card:hover", "border-color", "var(--control-border)"},
 		{"style.css", ".sites-entry-btn", "border", "1px solid var(--control-border)"},
-		{"viewer.css", ".floating-tree-mode-toggle", "border", "1px solid var(--control-border)"},
-		{"viewer.css", ".floating-tree-mode-toggle:hover", "border-color", "var(--control-border)"},
-		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle", "border-color", "var(--control-border)"},
+		{"viewer.css", ".floating-tree-mode-tab", "border", "0"},
+		{"viewer.css", ".floating-tree-mode-tab:hover", "background", "var(--hover-bg)"},
+		{"viewer.css", ".floating-tree-mode-tab[aria-selected=\"true\"]", "background", "var(--hover-bg)"},
 	} {
 		got, ok := lastCSSDeclaration(styles[check.file], check.selector, check.property)
 		if check.property == "opacity" && !ok {
@@ -473,8 +473,8 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 	}
 	for _, check := range []struct{ file, selector string }{
 		{"style.css", ".site-card:hover"},
-		{"viewer.css", ".floating-tree-mode-toggle:hover"},
-		{"viewer.css", ".floating-tree-window.toc-mode .floating-tree-mode-toggle"},
+		{"viewer.css", ".floating-tree-mode-tab:hover"},
+		{"viewer.css", ".floating-tree-mode-tab[aria-selected=\"true\"]"},
 	} {
 		background, ok := lastCSSDeclaration(styles[check.file], check.selector, "background")
 		if !ok {
@@ -516,12 +516,11 @@ func TestThemeReviewStateAffordances(t *testing.T) {
 // no local upstream test provider was configured for a non-empty live viewer tree.
 // Viewer file-size row states are covered by token-composited checks above.
 
-// TestDarkThemeOLEDPureBlackTokens 守住暗黑模式纯黑 OLED 规范：
-// 1. 基底 --bg / --surface / --input-bg 必须为 #000000；
-// 2. 抬升表面与边框沿中性灰阶逐级提亮且不含蓝灰偏色；
-// 3. 预览 iframe 白底策略不变（--iframe-bg 仍为 #ffffff）；
-// 4. 主/次/辅助文字与强调色对比度满足 WCAG AA（≥ 4.5:1）。
-func TestDarkThemeOLEDPureBlackTokens(t *testing.T) {
+// TestDarkThemeSoftGrayTokens 守住暗黑模式柔和深灰规范：
+// 1. 基底、面板、卡片与输入框使用有层次的深灰，不回退到 OLED 纯黑；
+// 2. 预览 iframe 白底策略不变（--iframe-bg 仍为 #ffffff）；
+// 3. 主/次/辅助文字与强调色对比度满足 WCAG AA（≥ 4.5:1）。
+func TestDarkThemeSoftGrayTokens(t *testing.T) {
 	src := styleSources(t)["tokens.css"]
 	dark := map[string]string{}
 	for _, m := range reTokenAssign.FindAllStringSubmatch(tokensBlock(t, src, "[data-theme=\"dark\"] {"), -1) {
@@ -529,16 +528,16 @@ func TestDarkThemeOLEDPureBlackTokens(t *testing.T) {
 	}
 
 	for _, key := range []string{"--bg", "--surface", "--input-bg"} {
-		if got := strings.ToLower(dark[key]); got != "#000000" {
-			t.Errorf("dark %s = %q, want #000000 (OLED pure black)", key, got)
+		if got := strings.ToLower(dark[key]); got == "#000000" {
+			t.Errorf("dark %s = %q, want a soft deep-gray value instead of OLED pure black", key, got)
 		}
 	}
 	if got := strings.ToLower(dark["--iframe-bg"]); got != "#ffffff" {
 		t.Errorf("dark --iframe-bg = %q, want #ffffff", got)
 	}
 
-	// 中性暗灰阶逐级提亮（避免退回蓝灰 slate 或全黑丢层次）
-	ramp := []string{"--bg", "--code-bg", "--panel-bg", "--card-bg", "--hover-bg", "--border", "--border-strong"}
+	// 中性暗灰阶逐级提亮，保证背景、代码区、面板、卡片、悬停与边界有层次。
+	ramp := []string{"--bg", "--code-bg", "--input-bg", "--surface", "--panel-bg", "--card-bg", "--hover-bg", "--border", "--border-strong"}
 	prevLum := -1.0
 	for i, key := range ramp {
 		val, ok := dark[key]
@@ -551,41 +550,22 @@ func TestDarkThemeOLEDPureBlackTokens(t *testing.T) {
 		}
 		lum := relativeLuminance(r, g, b)
 		if i > 0 && lum <= prevLum {
-			t.Errorf("dark 暗色阶未逐级提亮：%s (%s, L=%.5f) <= %s (L=%.5f)", key, val, lum, ramp[i-1], prevLum)
+			t.Errorf("dark 暗色阶未逐级提亮：%s (%s, L=%.5f) <= previous (L=%.5f)", key, val, lum, prevLum)
 		}
 		prevLum = lum
 	}
 
-	// 主/次/辅助文字与强调色在暗色表面上均须满足 WCAG AA（≥ 4.5:1）
+	// 主/次/辅助文字与强调色在暗色表面上均须满足 WCAG AA（≥ 4.5:1）。
 	type pair struct{ fg, bg string }
 	pairs := []pair{
-		{"--fg", "--bg"},
-		{"--fg", "--surface"},
-		{"--fg", "--input-bg"},
-		{"--fg", "--code-bg"},
-		{"--fg", "--panel-bg"},
-		{"--fg", "--card-bg"},
-		{"--fg", "--hover-bg"},
-		{"--secondary", "--bg"},
-		{"--secondary", "--surface"},
-		{"--secondary", "--input-bg"},
-		{"--secondary", "--code-bg"},
-		{"--secondary", "--panel-bg"},
-		{"--secondary", "--card-bg"},
-		{"--secondary", "--hover-bg"},
-		{"--tertiary", "--bg"},
-		{"--tertiary", "--panel-bg"},
-		{"--tertiary", "--card-bg"},
-		{"--accent", "--bg"},
-		{"--accent", "--surface"},
-		{"--accent", "--panel-bg"},
-		{"--accent", "--card-bg"},
-		{"--accent-hover", "--bg"},
-		{"--on-accent", "--accent-solid"},
-		{"--on-accent", "--accent-solid-hover"},
-		{"--success", "--bg"},
-		{"--error", "--bg"},
-		{"--warn", "--bg"},
+		{"--fg", "--bg"}, {"--fg", "--surface"}, {"--fg", "--input-bg"}, {"--fg", "--code-bg"},
+		{"--fg", "--panel-bg"}, {"--fg", "--card-bg"}, {"--fg", "--hover-bg"},
+		{"--secondary", "--bg"}, {"--secondary", "--surface"}, {"--secondary", "--input-bg"},
+		{"--secondary", "--code-bg"}, {"--secondary", "--panel-bg"}, {"--secondary", "--card-bg"}, {"--secondary", "--hover-bg"},
+		{"--tertiary", "--bg"}, {"--tertiary", "--panel-bg"}, {"--tertiary", "--card-bg"},
+		{"--accent", "--bg"}, {"--accent", "--surface"}, {"--accent", "--panel-bg"}, {"--accent", "--card-bg"},
+		{"--accent-hover", "--bg"}, {"--on-accent", "--accent-solid"}, {"--on-accent", "--accent-solid-hover"},
+		{"--success", "--bg"}, {"--error", "--bg"}, {"--warn", "--bg"},
 	}
 	for _, p := range pairs {
 		ratio := wcagContrast(t, dark[p.fg], dark[p.bg])

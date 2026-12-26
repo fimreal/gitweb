@@ -131,14 +131,7 @@ body {
     transform: translateY(-2px);
     box-shadow: var(--shadow-lg);
 }
-/* 聚焦态：输入框获得焦点时卡片整体加一圈光环（用 :has() 纯 CSS 实现） */
-.input-card:has(.main-input:focus) {
-    border-color: var(--accent);
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 3px;
-}
-
-/* ---------- 胶囊输入框：输入 + 按钮一体化 ---------- */
+/* 聚焦反馈只保留输入胶囊这一圈，避免卡片与输入框同时发光。 */
 .input-wrapper {
     display: flex;
     align-items: center;

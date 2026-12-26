@@ -91,22 +91,21 @@
 [data-theme="dark"] {
     color-scheme: dark;
 
-    /* 纯黑 OLED 基底，表面与边框沿中性灰阶逐级提亮，取代原先偏蓝灰的 slate 底色 */
-    --bg: #000000;
-    --surface: #000000;
+    /* 柔和深灰暗色主题：保留层级差，避免纯黑基底造成过强对比 */
+    --bg: #111111;
+    --surface: #191919;
     --fg: #ededed;
-    --secondary: #a8a8a8;
-    --tertiary: #808080;
-    --border: #262626;
-    --border-strong: #5a5a5a;
+    --secondary: #b2b2b2;
+    --tertiary: #909090;
+    --border: #2f2f2f;
+    --border-strong: #666666;
     --control-border: #737373;
     --focus-ring: #60a5fa;
-    --panel-bg: #111111;
-    --hover-bg: #1f1f1f;
-    /* 输入框保持纯黑，在卡片/面板内以「凹陷 + 明确边界」区分字段 */
-    --input-bg: #000000;
-    --card-bg: #121212;
-    --code-bg: #0a0a0a;
+    --panel-bg: #1d1d1d;
+    --hover-bg: #292929;
+    --input-bg: #171717;
+    --card-bg: #202020;
+    --code-bg: #151515;
     --dialog-backdrop: rgb(0 0 0 / .72);
 
     --accent: #60a5fa;
@@ -129,7 +128,7 @@
     --iframe-bg: #ffffff; /* 与浅色同值：预览 iframe 刻意不跟主题，见 :root 处注释 */
     --logo-mark: #93c5fd;
 
-    /* 纯黑底上纯黑投影不可见：以浅色投影搭配控件边界，维持浮层层级。 */
+    /* 深灰基底上的投影保持柔和，避免以亮边模拟层级。 */
     --shadow-sm: 0 1px 2px rgba(255, 255, 255, 0.04), 0 1px 3px rgba(255, 255, 255, 0.02);
     --shadow-md: 0 4px 12px rgba(255, 255, 255, 0.05), 0 2px 4px rgba(255, 255, 255, 0.02);
     --shadow-lg: 0 12px 28px rgba(255, 255, 255, 0.06), 0 4px 10px rgba(255, 255, 255, 0.03);

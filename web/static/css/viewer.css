@@ -656,16 +656,19 @@ body {
     min-width: 0;
 }
 .floating-tree-titlebar h3 .ft-icon { width: 16px; height: 16px; color: var(--accent); flex-shrink: 0; }
-.floating-tree-titlebar h3 .ft-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* 标题栏模式切换按钮：文件列表 ⇄ 目录大纲 */
-.floating-tree-mode-toggle {
+/* 标题栏模式切换：两个并列的小 tab，选中态只用底色与文字强调，不重复套边框 */
+.floating-tree-mode-tabs {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 7px;
-    border: 1px solid var(--control-border);
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+}
+.floating-tree-mode-tab {
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 0;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--secondary);
@@ -674,27 +677,30 @@ body {
     font-weight: 500;
     line-height: 1;
     cursor: pointer;
-    flex-shrink: 0;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
 }
-.floating-tree-mode-toggle:hover { background: var(--hover-bg); color: var(--fg); border-color: var(--control-border); }
-.floating-tree-mode-toggle svg { width: 13px; height: 13px; flex-shrink: 0; }
-.floating-tree-mode-toggle .ft-mode-icon-files { display: none; }
-.floating-tree-window.toc-mode .floating-tree-mode-toggle .ft-mode-icon-contents { display: none; }
-.floating-tree-window.toc-mode .floating-tree-mode-toggle .ft-mode-icon-files { display: block; }
-.floating-tree-window.toc-mode .floating-tree-mode-toggle { color: var(--accent); border-color: var(--control-border); background: var(--hover-bg); }
+.floating-tree-mode-tab:hover { background: var(--hover-bg); color: var(--fg); }
+.floating-tree-mode-tab:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+.floating-tree-mode-tab.is-active,
+.floating-tree-mode-tab[aria-selected="true"] {
+    background: var(--hover-bg);
+    color: var(--accent);
+}
 
-/* 极窄屏（<360px）：隐藏"文件目录"文字，只留图标，节省标题栏空间 */
+/* 极窄屏（<360px）：收紧 tab 文案，给标题栏操作留出空间 */
 @media (max-width: 360px) {
-    .floating-tree-titlebar h3 .ft-title { display: none; }
+    .floating-tree-titlebar h3 .ft-icon { display: none; }
     .floating-tree-titlebar h3 { gap: 0; }
     .floating-tree-titlebar { padding: 11px 8px 11px 12px; }
     .floating-tree-controls { gap: 2px; }
     .floating-tree-btn { width: 22px; height: 22px; }
     .dock-switch-btn { padding: 3px; }
     .dock-switch-btn svg { width: 12px; height: 12px; }
-    .floating-tree-mode-toggle .ft-mode-label { display: none; }
-    .floating-tree-mode-toggle { padding: 0 4px; }
+    .floating-tree-mode-tab { padding-inline: 4px; font-size: 0.75rem; }
 }
 
 /* 停靠切换按钮（标题栏向下箭头，仅 docked 态显示；位于 controls 区 minimize 左侧） */
@@ -1333,8 +1339,8 @@ body {
     gap: 8px;
     width: fit-content;
     max-width: calc(100vw - 16px);
-    padding: 2px;
-    border: 1px solid var(--control-border);
+    padding: 4px;
+    border: 0;
     border-radius: var(--r-md);
     background: var(--panel-bg);
     box-shadow: var(--shadow-md);
@@ -1355,7 +1361,6 @@ body {
 }
 .reading-controls button:disabled { opacity: .45; cursor: not-allowed; }
 .reading-controls input { width: 3.5em; text-align: center; }
-.reading-controls.collapsed > *:not(.reading-collapse) { display: none; }
 .reading-controls .reading-page-size { font-variant-numeric: tabular-nums; }
 .viewer-toc-inline > summary { display: none; }
 .viewer-toc-list {
@@ -1399,7 +1404,7 @@ body {
 .viewer-toc-item:hover, .viewer-toc-item:focus-visible { background: var(--hover-bg); }
 @media (max-width: 420px) {
     .reading-bar:not(:empty) { margin-inline: 0; }
-    .reading-controls { gap: 2px; padding: 2px; }
+    .reading-controls { gap: 2px; padding: 4px; }
     .reading-controls button { padding-inline: 4px; }
     .reading-controls input { width: 3em; padding-inline: 2px; }
     .viewer-toc-item { font-size: .85rem; }
