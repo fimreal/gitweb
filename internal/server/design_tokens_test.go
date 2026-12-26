@@ -276,6 +276,31 @@ func compositeColor(t *testing.T, foreground, background string) string {
 	return fmt.Sprintf("#%02x%02x%02x", blend(fr, br), blend(fg, bg), blend(fb, bb))
 }
 
+func lastCSSDeclaration(src, selector, property string) (string, bool) {
+	rules := regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(src, -1)
+	value, found := "", false
+	for _, rule := range rules {
+		prelude := strings.TrimSpace(reBlockComment.ReplaceAllString(rule[1], ""))
+		matched := false
+		for _, candidate := range strings.Split(prelude, ",") {
+			if strings.TrimSpace(candidate) == selector {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, declaration := range strings.Split(rule[2], ";") {
+			name, raw, ok := strings.Cut(declaration, ":")
+			if ok && strings.TrimSpace(name) == property {
+				value, found = strings.TrimSpace(raw), true
+			}
+		}
+	}
+	return value, found
+}
+
 func testSemanticContrast(t *testing.T, selector string, values map[string]string, foreground, tint, base string) {
 	t.Helper()
 	background := compositeColor(t, values[tint], values[base])
@@ -288,7 +313,8 @@ func testSemanticContrast(t *testing.T, selector string, values map[string]strin
 // TestThemeContrastAndControlAffordances guards rendered text, semantic feedback,
 // control boundaries, and focus rings in both themes, including translucent surfaces.
 func TestThemeContrastAndControlAffordances(t *testing.T) {
-	src := styleSources(t)["tokens.css"]
+	styles := styleSources(t)
+	src := styles["tokens.css"]
 	blocks := map[string]map[string]string{}
 	for _, selector := range []string{":root {", "[data-theme=\"dark\"] {"} {
 		values := map[string]string{}
@@ -316,24 +342,83 @@ func TestThemeContrastAndControlAffordances(t *testing.T) {
 			}
 		}
 		testSemanticContrast(t, selector, values, "--success", "--success-soft", "--bg")
-		testSemanticContrast(t, selector, values, "--error", "--error-soft", "--surface")
+		testSemanticContrast(t, selector, values, "--success", "--success-soft", "--card-bg")
+		testSemanticContrast(t, selector, values, "--error", "--error-soft", "--bg")
+		testSemanticContrast(t, selector, values, "--error", "--error-soft", "--card-bg")
 	}
 
-	styles := styleSources(t)
+	for _, check := range []struct{ file, selector string }{
+		{"style.css", ".advanced-options"},
+		{"style.css", ".advanced-options summary"},
+		{"style.css", ".advanced-options-body"},
+		{"style.css", ".advanced-options-body > .ao-inner-wrap"},
+		{"style.css", ".vt-hint"},
+		{"style.css", ".auth-hint"},
+		{"style.css", ".footer-area"},
+		{"style.css", ".about-toggle"},
+		{"style.css", ".copyright"},
+	} {
+		value, found := lastCSSDeclaration(styles[check.file], check.selector, "opacity")
+		if found && value != "1" {
+			t.Errorf("%s %s final opacity is %s; text/focus must not be dimmed as a group", check.file, check.selector, value)
+		}
+	}
+	for _, check := range []struct{ file, selector string }{
+		{"viewer.css", ".auth-modal-card"},
+	} {
+		value, found := lastCSSDeclaration(styles[check.file], check.selector, "border")
+		if !found || !strings.Contains(value, "var(--control-border)") {
+			t.Errorf("%s %s final border is %q, want control-border", check.file, check.selector, value)
+		}
+	}
 	for _, name := range []string{"style.css", "viewer.css", "toast.css"} {
 		if !strings.Contains(styles[name], "outline: 2px solid var(--focus-ring)") {
 			t.Errorf("%s has no solid token-based keyboard focus ring", name)
 		}
+	}
+	for _, check := range []struct{ file, selector string }{
+		{"style.css", ".pager-btn"},
+		{"style.css", ".pager-input"},
+		{"style.css", ".sites-panel-search .main-input"},
+		{"viewer.css", ".pagination button"},
+		{"viewer.css", ".auth-actions button"},
+	} {
+		value, found := lastCSSDeclaration(styles[check.file], check.selector, "border")
+		if !found || !strings.Contains(value, "var(--control-border)") {
+			t.Errorf("%s %s final border is %q, want --control-border", check.file, check.selector, value)
+		}
+	}
+	loginPlaceholder, ok := lastCSSDeclaration(styles["templates/login.html"], `.login-form input[type="password"]::placeholder`, "color")
+	loginOpacity, opacityOK := lastCSSDeclaration(styles["templates/login.html"], `.login-form input[type="password"]::placeholder`, "opacity")
+	if !ok || loginPlaceholder != "var(--secondary)" || !opacityOK || loginOpacity != "1" {
+		t.Error("login password placeholder must use opaque secondary text")
+	}
+	appBytes, err := web.Static.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	app := string(appBytes)
+	if !strings.Contains(app, "try {\n            return localStorage.getItem('lang')") ||
+		!strings.Contains(app, "try { localStorage.setItem('lang', currentLang);") || strings.Count(app, "catch (_)") < 2 {
+		t.Error("app.js language storage read and write must both be guarded")
+	}
+	viewerBytes, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatalf("read viewer template: %v", err)
+	}
+	if strings.Contains(string(viewerBytes), "btn.setAttribute('aria-pressed', GitTheme.resolved()") {
+		t.Error("viewer updateThemeBtn must not set aria-pressed on its menuitem")
+	}
+	updateStart := strings.Index(string(viewerBytes), "function updateThemeBtn()")
+	updateEnd := strings.Index(string(viewerBytes)[updateStart:], "\n    function initTheme()")
+	if updateStart < 0 || updateEnd < 0 || strings.Contains(string(viewerBytes)[updateStart:updateStart+updateEnd], "aria-pressed") {
+		t.Error("viewer theme initializer/update path must leave aria-pressed absent before and after theme changes")
 	}
 	if strings.Contains(styles["viewer.css"], "opacity: var(--line-gutter-opacity)") || strings.Contains(styles["tokens.css"], "--line-gutter-opacity") {
 		t.Error("line number text must not be dimmed with whole-element opacity")
 	}
 	if strings.Contains(styles["style.css"], ".main-input::placeholder { color: var(--secondary); opacity:") || strings.Contains(styles["viewer.css"], ".ft-search-input::placeholder { color: var(--secondary); opacity:") {
 		t.Error("placeholder text must use the full-contrast secondary text token")
-	}
-	if strings.Contains(styles["viewer.css"], "border: 1px solid var(--border);\n    border: 1px solid") ||
-		(strings.Contains(styles["viewer.css"], ".auth-modal-card {") && strings.Contains(styles["viewer.css"], ".auth-modal-card {\n    background: var(--bg);\n    border: 1px solid var(--border);")) {
-		t.Error("viewer dialog final border must not be silently overridden")
 	}
 	if !strings.Contains(styles["viewer.css"], ".reading-controls button:focus-visible, .reading-controls input:focus-visible") ||
 		!strings.Contains(styles["viewer.css"], ".page-size-actions button:focus-visible, .viewer-toc-item:focus-visible") {

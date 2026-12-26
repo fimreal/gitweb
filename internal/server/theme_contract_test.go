@@ -32,6 +32,27 @@ func TestThemeContract(t *testing.T) {
 	if strings.Count(script, "catch (_)") < 2 {
 		t.Error("theme.js must safely handle storage read and write failures")
 	}
+	if strings.Contains(script, "btn.setAttribute('aria-pressed'") {
+		t.Error("theme.js must not set aria-pressed on viewer menuitem")
+	}
+
+	appBytes, err := web.Static.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	app := string(appBytes)
+	if !strings.Contains(app, "try {\n            return localStorage.getItem('lang')") ||
+		!strings.Contains(app, "try { localStorage.setItem('lang', currentLang);") || strings.Count(app, "catch (_)") < 2 {
+		t.Error("app.js language storage read and write must both be guarded")
+	}
+
+	viewerBytes, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatalf("read viewer template: %v", err)
+	}
+	if strings.Contains(string(viewerBytes), "btn.setAttribute('aria-pressed', GitTheme.resolved()") {
+		t.Error("viewer updateThemeBtn must not set aria-pressed on its menuitem")
+	}
 
 	tpl, err := web.LoadTemplates()
 	if err != nil {

@@ -1294,7 +1294,7 @@ body {
 }
 .pagination button {
     background: var(--bg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     color: var(--fg);
     padding: 5px 14px;
     border-radius: var(--r-sm);
@@ -1541,7 +1541,7 @@ body {
 .auth-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .auth-actions button {
     padding: 8px 16px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--control-border);
     border-radius: var(--r-sm);
     background: var(--bg);
     color: var(--fg);

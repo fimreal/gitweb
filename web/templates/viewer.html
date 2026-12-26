@@ -354,7 +354,6 @@
         const btn = document.getElementById('theme-toggle-viewer');
         if (!btn) return;
         btn.classList.toggle('checked', GitTheme.resolved() === 'dark');
-        btn.setAttribute('aria-pressed', GitTheme.resolved() === 'dark' ? 'true' : 'false');
         var label = btn.querySelector('.si-label');
         if (label) {
             var map = { auto: ['System', '跟随系统'], light: ['Light', '浅色'], dark: ['Dark', '深色'] };
