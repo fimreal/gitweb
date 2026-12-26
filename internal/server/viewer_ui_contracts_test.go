@@ -259,6 +259,25 @@ func TestViewerSettingsPageSizeContracts(t *testing.T) {
 	}
 	css := string(cssBytes)
 	for _, want := range []string{
+		`id="settings-dropdown" role="menu" inert`,
+		"function setSettingsOpen(open, restoreFocus = false)",
+		"dropdown.inert = !open;",
+		"if (!open && restoreFocus) trigger.focus();",
+		"b.addEventListener('click', () => closeSettings(b.id !== 'page-size-btn'));",
+		"if (e.key === 'Escape' && document.querySelector('#settings-menu.open')) closeSettings(true);",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("viewer.html 缺少 QEST-353 菜单焦点契约 %q", want)
+		}
+	}
+
+	for _, want := range []string{} {
+		if !strings.Contains(html, want) {
+			t.Errorf("viewer.html 缺少 QEST-353 菜单焦点契约 %q", want)
+		}
+	}
+
+	for _, want := range []string{
 		"top: calc(100% + 8px);",
 		"width: min(248px, calc(100vw - 16px));",
 		"min-width: min(210px, calc(100vw - 16px));",
