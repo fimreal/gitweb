@@ -294,6 +294,10 @@ func TestViewerSettingsPageSizeContracts(t *testing.T) {
 		"if (!open && restoreFocus) trigger.focus();",
 		"b.addEventListener('click', () => closeSettings(b.id !== 'page-size-btn'));",
 		"if (e.key === 'Escape' && document.querySelector('#settings-menu.open')) closeSettings(true);",
+		`<button type="button" data-page-size-cancel formnovalidate`,
+		"pageSizeDialog.querySelector('[data-page-size-cancel]').addEventListener('click', () => pageSizeDialog.close('cancel'));",
+		"if (event.submitter && event.submitter.value !== 'save') return;",
+		"每页行数已设为 ' + value + ' 行",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("viewer.html 缺少 QEST-353 菜单焦点契约 %q", want)
