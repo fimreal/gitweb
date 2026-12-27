@@ -98,11 +98,40 @@ func TestChapterIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(text.name)
-	want := []Heading{{0, "第一章　雨夜"}, {2, "第十二回：重逢"}, {3, "CHAPTER 3: At Sea"}, {9, "第4卷"}}
+	want := []Heading{{Line: 0, Label: "第一章　雨夜"}, {Line: 2, Label: "第十二回：重逢"}, {Line: 3, Label: "CHAPTER 3: At Sea"}, {Line: 9, Label: "第4卷"}}
 	if len(text.Chapters) != maxHeadings || !slices.Equal(text.Chapters[:len(want)], want) || text.Chapters[maxHeadings-1].Line != maxHeadings+5 {
 		t.Fatalf("unexpected chapter index: %+v", text.Chapters[:min(len(text.Chapters), 8)])
 	}
-	if !slices.Equal(text.Headings, []Heading{{8, "# 源码标记"}}) {
+	if !slices.Equal(text.Headings, []Heading{{Line: 8, Label: "# 源码标记"}}) {
 		t.Fatalf("unexpected source outline: %+v", text.Headings)
+	}
+}
+
+func TestChapterIndexStripsOnlyFirstLineBOM(t *testing.T) {
+	text, err := writeText(strings.NewReader("\ufeff第一章　雨夜\n第2章：归岸"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(text.name)
+	want := []Heading{{Line: 0, Label: "第一章　雨夜"}, {Line: 1, Label: "第2章：归岸"}}
+	if !slices.Equal(text.Chapters, want) {
+		t.Fatalf("BOM chapter index: %+v", text.Chapters)
+	}
+	f, err := os.Open(text.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	content, _, err := text.Page(f, 0, 1)
+	if err != nil || !strings.HasPrefix(content, "\ufeff第一章") {
+		t.Fatalf("BOM should remain in source text: %q, %v", content, err)
+	}
+	text, err = writeText(strings.NewReader("prose\n\ufeff第二章：带 BOM"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(text.name)
+	if len(text.Chapters) != 0 {
+		t.Fatalf("BOM should only be ignored on the first line: %+v", text.Chapters)
 	}
 }

@@ -1883,6 +1883,7 @@
             button.addEventListener('click', () => { if (!inline) toc.open = false; navigate(entry); });
             item.append(button);
             list.append(item);
+            item.dataset.chapter = String(Boolean(entry.chapter));
             return { item, label: entry.label.toLowerCase() };
         });
         toc.append(summary);
@@ -1902,7 +1903,7 @@
                 const query = input.value.trim().toLowerCase();
                 let matched = false;
                 for (const { item, label } of items) {
-                    item.hidden = !label.includes(query);
+                    item.hidden = query ? item.dataset.chapter !== 'true' || !label.includes(query) : false;
                     matched ||= !item.hidden;
                 }
                 if (matched) {
@@ -2041,8 +2042,8 @@
     }
 
     // Keep in sync with chapterTitle in internal/cache/text.go.
-    function chapterTitle(line) {
-        const title = line.replace(/^[ \t　]+|[ \t　]+$/g, '');
+    function chapterTitle(line, firstLine = false) {
+        const title = (firstLine ? line.replace(/^\uFEFF/, '') : line).replace(/^[ \t　]+|[ \t　]+$/g, '');
         const pattern = /^(?:第[〇零一二三四五六七八九十百千万两0-9]+[章节回卷篇部集]|[Cc][Hh][Aa][Pp][Tt][Ee][Rr][ \t　]+[0-9]+)(?:[ \t　:：、—][^.。!?！？;；<>]*)?$/;
         if (title.length > 160 || !pattern.test(title) || Array.from(title).length > 80) return '';
         return new TextEncoder().encode(line).length <= 512 ? title : '';
@@ -2076,15 +2077,17 @@
         const anchor = /^(?:<h[1-6]\b|<[a-z][\w:-]*\b[^>]*\sid\s*=)/i;
         if (!remote) {
             for (let index = 0; index < lines.length && headings.length < 500; index++) {
-                const title = reading ? chapterTitle(lines[index]) : lines[index].trim();
-                if (title && (reading || declaration.test(title) || section.test(title) || anchor.test(title))) {
-                    headings.push({ line: index, label: reading ? title : title.slice(0, 100) });
+                const title = lines[index].trim();
+                const chapter = reading ? chapterTitle(lines[index], index === 0) : '';
+                if (chapter || (title && (declaration.test(title) || section.test(title) || anchor.test(title)))) {
+                    headings.push({ line: index, label: chapter || title.slice(0, 100), chapter: Boolean(chapter) });
                 }
             }
         }
         async function renderPage(requested, focusPage = false) {
             const perPage = linesPerPage;
             const id = ++requestID;
+            outlineControls?.removeAttribute('aria-busy');
             let data;
             if (remote) {
                 data = [current, snapshot].find(p => p?.page === requested && p.per_page === perPage);
@@ -2183,7 +2186,7 @@
         }
         async function jumpToLine(entry) {
             const targetPage = Math.floor(entry.line / linesPerPage) + 1;
-            if ((targetPage !== page || (remote && current?.per_page !== linesPerPage)) && !await renderPage(targetPage)) return;
+            if (!await renderPage(targetPage)) return;
             if (remote && remote.loadID !== fileLoadID) return;
             const body = area.querySelector('[data-line-content]');
             const offset = current.content.split('\n').slice(0, entry.line - current.start_line + 1)

@@ -27,6 +27,9 @@ const (
 	MaxTextBytes = 128 << 20
 )
 
+// MaxHeadings is the shared cap for source and chapter outline entries.
+const MaxHeadings = maxHeadings
+
 var (
 	ErrTextBusy     = errors.New("text preview cache is busy")
 	ErrTextTooLarge = errors.New("text exceeds disk cache file limit")
@@ -66,8 +69,9 @@ type TextFile struct {
 }
 
 type Heading struct {
-	Line  int    `json:"line"`
-	Label string `json:"label"`
+	Line    int    `json:"line"`
+	Label   string `json:"label"`
+	Chapter bool   `json:"chapter,omitempty"`
 }
 
 func (s *TextStore) open(key string) (*TextFile, *os.File, error) {
@@ -242,7 +246,7 @@ func writeText(body io.Reader, indexChapters bool) (*TextFile, error) {
 			}
 			// A candidate must fit in this single, complete read (no clipped prefix).
 			if indexChapters && len(text.Chapters) < maxHeadings && next-offset == int64(len(part)) {
-				if title := chapterTitle(bytes.TrimSuffix(part, []byte{'\n'})); title != "" {
+				if title := chapterTitle(bytes.TrimSuffix(part, []byte{'\n'}), text.Lines == 0); title != "" {
 					text.Chapters = append(text.Chapters, Heading{Line: text.Lines, Label: title})
 				}
 			}
@@ -267,9 +271,12 @@ var headingPattern = regexp.MustCompile(`(?i)^(?:(?:(?:export|default|async|pub|
 // Keep in sync with chapterTitle in viewer.html (small-file previews).
 var chapterPattern = regexp.MustCompile(`^(?:第[〇零一二三四五六七八九十百千万两0-9]+[章节回卷篇部集]|[Cc][Hh][Aa][Pp][Tt][Ee][Rr][ \t　]+[0-9]+)(?:[ \t　:：、—][^.。!?！？;；<>]*)?$`)
 
-func chapterTitle(line []byte) string {
+func chapterTitle(line []byte, firstLine bool) string {
 	if len(line) > 512 || !utf8.Valid(line) {
 		return ""
+	}
+	if firstLine {
+		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
 	}
 	title := strings.Trim(string(line), " \t　")
 	if utf8.RuneCountInString(title) > 80 || !chapterPattern.MatchString(title) {

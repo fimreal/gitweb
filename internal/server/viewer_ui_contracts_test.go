@@ -420,12 +420,14 @@ func TestPlainTextReaderContracts(t *testing.T) {
 		`if (!reading) applyLineNumbers();`,
 		`#content-area > [data-paged-text]`,
 		`headings.length < 500`,
-		`reading ? chapterTitle(lines[index])`,
+		`const chapter = reading ? chapterTitle(lines[index], index === 0) : '';`,
 		`input.setAttribute('aria-controls', 'chapter-results')`,
 		`empty.setAttribute('role', 'status')`,
-		`item.hidden = !label.includes(query)`,
+		`item.hidden = query ? item.dataset.chapter !== 'true' || !label.includes(query) : false`,
 		`'No matching chapters', '没有匹配的章节'`,
 		`Math.floor(entry.line / linesPerPage) + 1`,
+		`if (!await renderPage(targetPage)) return;`,
+		`outlineControls?.removeAttribute('aria-busy');`,
 		`focusReadingTarget(area, body, range.getBoundingClientRect());`,
 	} {
 		if !strings.Contains(string(tpl), want) {

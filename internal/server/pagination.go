@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -110,7 +111,7 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 	// neither Markdown blocks nor repository HTML can become partial DOM markup.
 	headings := text.Headings
 	if reading {
-		headings = text.Chapters
+		headings = mergePlainTextHeadings(text.Headings, text.Chapters)
 	}
 	c.Header("X-Gitweb-Text-Page", "1")
 	c.JSON(http.StatusOK, gin.H{
@@ -118,6 +119,31 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 		"total_pages": total, "start_line": start + 1, "end_line": end,
 		"size": text.Size, "headings": headings, "truncated": truncated,
 	})
+}
+
+func mergePlainTextHeadings(headings, chapters []cache.Heading) []cache.Heading {
+	merged := make([]cache.Heading, 0, min(len(headings)+len(chapters), cache.MaxHeadings))
+	for _, entry := range headings {
+		merged = append(merged, entry)
+	}
+	for _, entry := range chapters {
+		entry.Chapter = true
+		merged = append(merged, entry)
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Line < merged[j].Line })
+	result := make([]cache.Heading, 0, min(len(merged), cache.MaxHeadings))
+	seen := make(map[int]struct{}, cache.MaxHeadings)
+	for _, entry := range merged {
+		if _, ok := seen[entry.Line]; ok {
+			continue
+		}
+		seen[entry.Line] = struct{}{}
+		result = append(result, entry)
+		if len(result) == cache.MaxHeadings {
+			break
+		}
+	}
+	return result
 }
 
 func paginationValue(value string, fallback, maxValue int) (int, error) {
