@@ -261,6 +261,32 @@ func TestViewerSettingsPageSizeContracts(t *testing.T) {
 		t.Fatalf("read viewer.html: %v", err)
 	}
 	html := string(tpl)
+	dialogStart := strings.Index(html, `id="page-size-dialog"`)
+	if dialogStart < 0 {
+		t.Fatal("viewer.html 缺少每页行数弹窗")
+	}
+	dialogEnd := strings.Index(html[dialogStart:], `</dialog>`)
+	if dialogEnd < 0 {
+		t.Fatal("每页行数弹窗未闭合")
+	}
+	dialog := html[dialogStart : dialogStart+dialogEnd]
+	if got := strings.Count(dialog, `type="submit"`); got != 1 {
+		t.Errorf("每页行数弹窗应只有应用按钮提交表单，得到 %d 个 submit 控件", got)
+	}
+	for _, want := range []string{
+		`type="button" id="page-size-cancel"`,
+		`pageSizeDialog.close('cancel')`,
+		`if (event.submitter && event.submitter.value !== 'save')`,
+		`event.preventDefault();`,
+		`localStorage.setItem(LINES_PER_PAGE_KEY, String(value))`,
+		`codeContainer?.dispatchEvent(new Event('page-size-change'))`,
+		`Markdown/HTML 预览不分页`,
+		`Markdown/HTML previews are not paginated.`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("每页行数弹窗缺少提交/反馈契约 %q", want)
+		}
+	}
 	pageSize := strings.Index(html, `id="page-size-btn"`)
 	if pageSize < 0 {
 		t.Fatal("viewer.html 缺少每页行数菜单项")
