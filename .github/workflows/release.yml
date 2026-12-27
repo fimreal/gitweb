@@ -85,14 +85,13 @@ jobs:
       - name: Compose release notes
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
           REPO: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
         run: |
           python3 - <<'PY'
           import os, re, subprocess
 
-          tag = os.environ["TAG"] if os.environ.get("REF_TYPE") == "tag" else "unreleased"
+          tag = os.environ["TAG"] or "unreleased"
           repo = os.environ["REPO"]
           server = os.environ.get("SERVER_URL", "https://github.com")
 
