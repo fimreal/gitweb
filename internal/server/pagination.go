@@ -6,11 +6,14 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
 
 	"github.com/fimreal/gitweb/internal/cache"
 	"github.com/fimreal/gitweb/internal/provider"
 	"github.com/fimreal/gitweb/internal/registry"
+	"github.com/fimreal/gitweb/internal/render"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,6 +24,15 @@ func (s *Server) RunCacheJanitor(ctx context.Context) {
 }
 
 func (s *Server) Close() { s.textCache.Close() }
+
+func isPlainTextReadingExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".txt", ".text", ".log", ".rst", ".asciidoc", ".adoc":
+		return true
+	default:
+		return false
+	}
+}
 
 func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepath string, auth *provider.Auth, key, preview string) {
 	page, err := paginationValue(c.Query("page"), 1, 1<<30)
@@ -33,7 +45,10 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid per_page"})
 		return
 	}
-	text, f, err := s.textCache.Load(c.Request.Context(), key, func() (io.ReadCloser, error) {
+	ext := strings.ToLower(path.Ext(filepath))
+	plainText := isPlainTextReadingExt(ext) && s.renderer.Kind(filepath) == render.KindText
+	reading := plainText && preview == "auto"
+	text, f, err := s.textCache.Load(c.Request.Context(), key, plainText, func() (io.ReadCloser, error) {
 		stream, err := s.provider.FetchStream(context.Background(), site.Provider, site.GitURL, ref, filepath, auth)
 		if err != nil {
 			return nil, err
@@ -64,7 +79,7 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 	}
 	c.Header("Cache-Control", "private, no-store")
 	// Small previews retain their local paging, without a second network request.
-	if preview != "" && page == 1 && text.Size <= 256<<10 {
+	if preview != "" && page == 1 && text.Size <= 256<<10 && !reading {
 		data, err := io.ReadAll(f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot read cached text"})
@@ -93,11 +108,15 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 	}
 	// Source pages are always JSON strings. The browser creates text nodes so
 	// neither Markdown blocks nor repository HTML can become partial DOM markup.
+	headings := text.Headings
+	if reading {
+		headings = text.Chapters
+	}
 	c.Header("X-Gitweb-Text-Page", "1")
 	c.JSON(http.StatusOK, gin.H{
 		"content": content, "page": page, "per_page": perPage, "total_lines": text.Lines,
 		"total_pages": total, "start_line": start + 1, "end_line": end,
-		"size": text.Size, "headings": text.Headings, "truncated": truncated,
+		"size": text.Size, "headings": headings, "truncated": truncated,
 	})
 }
 

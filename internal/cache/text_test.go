@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,7 @@ import (
 func TestTextIndexAndPageBudget(t *testing.T) {
 	// A CR at the end of one copy buffer and LF at the beginning of the next.
 	body := strings.Repeat("a", (32<<10)-1) + "\r\n" + strings.Repeat("🙂\r\n", 600) + strings.Repeat("界", MaxPageBytes/3+5) + "\nlast"
-	text, err := writeText(strings.NewReader(body))
+	text, err := writeText(strings.NewReader(body), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestTextStoreSharesFillAndExpires(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			text, f, err := s.Load(context.Background(), "site:ref:path:credential", fetch)
+			text, f, err := s.Load(context.Background(), "site:ref:path:credential", false, fetch)
 			if err != nil {
 				t.Error(err)
 				return
@@ -86,5 +87,22 @@ func TestMemoryCacheBudget(t *testing.T) {
 	c.Set("z", make([]byte, MaxItemBytes+1))
 	if _, ok := c.Get("z"); ok {
 		t.Fatal("oversized entry cached")
+	}
+}
+
+func TestChapterIndex(t *testing.T) {
+	body := "　第一章　雨夜  \r\n第一章写了什么？\r第十二回：重逢\n\tCHAPTER 3: At Sea\nChapter 3 starts here.\nChapter 2nd edition\n第二节 " +
+		strings.Repeat("界", 81) + "\n第三节" + strings.Repeat(" ", 4100) + "\n# 源码标记\n" + strings.Repeat("第4卷\n", maxHeadings)
+	text, err := writeText(strings.NewReader(body), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(text.name)
+	want := []Heading{{0, "第一章　雨夜"}, {2, "第十二回：重逢"}, {3, "CHAPTER 3: At Sea"}, {9, "第4卷"}}
+	if len(text.Chapters) != maxHeadings || !slices.Equal(text.Chapters[:len(want)], want) || text.Chapters[maxHeadings-1].Line != maxHeadings+5 {
+		t.Fatalf("unexpected chapter index: %+v", text.Chapters[:min(len(text.Chapters), 8)])
+	}
+	if !slices.Equal(text.Headings, []Heading{{8, "# 源码标记"}}) {
+		t.Fatalf("unexpected source outline: %+v", text.Headings)
 	}
 }

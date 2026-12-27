@@ -314,8 +314,6 @@
     let allFiles = [];
     let treeMode = 'files'; // 文件树/目录大纲模式：files=文件列表，toc=目录/大纲
     let outlineToc = null; // 当前文件的目录 DOM（挂到浮动面板，点击跳转复用原逻辑）
-    let outlineEntries = [];
-    let outlineNavigate = null;
     let outlineControls = null; // 当前文件分页控件（按模式在阅读栏与面板底部间迁移）
     let currentPath = '';
     let fileLoadID = 0;
@@ -1738,7 +1736,7 @@
             }
             const html = await readWithProgress(resp);
             if (loadID !== fileLoadID) return;
-            if (isPageResponse(resp)) return renderTextWithPagination(area, path, '', true, { url, loadID, first: JSON.parse(html) });
+            if (isPageResponse(resp)) return renderTextWithPagination(area, path, '', false, { url, loadID, first: JSON.parse(html) });
             contentCache.set(path, false, html);
             renderTextWithPagination(area, path, html);
         } catch (err) {
@@ -1828,11 +1826,11 @@
         }
         linesPerPage = value;
         try { localStorage.setItem(LINES_PER_PAGE_KEY, String(value)); } catch (_) { /* Keep the session value. */ }
-        const container = document.querySelector('#content-area > .code-container');
+        const container = document.querySelector('#content-area > [data-paged-text]');
         if (container) container.dispatchEvent(new Event('page-size-change'));
         toast.success(currentLang === 'zh'
-            ? '每页行数已设为 ' + value + ' 行' + (container ? '' : '（代码或源码视图生效）')
-            : 'Lines per page set to ' + value + (container ? '' : ' (applies in code / source view)'));
+            ? '每页行数已设为 ' + value + ' 行' + (container ? '' : '（纯文本或源码视图生效）')
+            : 'Lines per page set to ' + value + (container ? '' : ' (applies in plain text / source view)'));
     });
     pageSizeDialog.addEventListener('close', () => {
         let target = pageSizeOpener;
@@ -1860,7 +1858,7 @@
         area.scrollTop += rect.top - top;
     }
 
-    function createContents(entries, navigate, inline = false) {
+    function createContents(entries, navigate, inline = false, filterChapters = false) {
         if (!entries.length) return;
         const toc = document.createElement('details');
         toc.className = 'viewer-toc';
@@ -1875,7 +1873,7 @@
         });
         const list = document.createElement('ul');
         list.className = 'viewer-toc-list';
-        entries.forEach(entry => {
+        const items = entries.map(entry => {
             const item = document.createElement('li');
             item.style.setProperty('--toc-depth', entry.depth || 0);
             const button = document.createElement('button');
@@ -1885,8 +1883,40 @@
             button.addEventListener('click', () => { if (!inline) toc.open = false; navigate(entry); });
             item.append(button);
             list.append(item);
+            return { item, label: entry.label.toLowerCase() };
         });
-        toc.append(summary, list);
+        toc.append(summary);
+        if (filterChapters) {
+            const label = document.createElement('label');
+            label.className = 'chapter-filter';
+            const caption = document.createElement('span');
+            setReadingLabel(caption, 'Filter chapters', '筛选章节');
+            const input = document.createElement('input');
+            input.type = 'search';
+            input.setAttribute('aria-controls', 'chapter-results');
+            list.id = 'chapter-results';
+            const empty = document.createElement('p');
+            empty.className = 'chapter-filter-status';
+            empty.setAttribute('role', 'status');
+            input.addEventListener('input', () => {
+                const query = input.value.trim().toLowerCase();
+                let matched = false;
+                for (const { item, label } of items) {
+                    item.hidden = !label.includes(query);
+                    matched ||= !item.hidden;
+                }
+                if (matched) {
+                    delete empty.dataset.en;
+                    delete empty.dataset.zh;
+                    empty.textContent = '';
+                } else if (!empty.textContent) {
+                    setReadingLabel(empty, 'No matching chapters', '没有匹配的章节');
+                }
+            });
+            label.append(caption, input);
+            toc.append(label, empty);
+        }
+        toc.append(list);
         toc.addEventListener('keydown', event => {
             if (!inline && event.key === 'Escape' && toc.open) { toc.open = false; summary.focus(); }
         });
@@ -1916,10 +1946,8 @@
         list.append(empty);
     }
 
-    function setOutline(entries, navigate) {
-        outlineEntries = entries || [];
-        outlineNavigate = navigate;
-        outlineToc = outlineEntries.length ? createContents(outlineEntries, navigate, true) : null;
+    function setOutline(entries, navigate, filterChapters = false) {
+        outlineToc = entries?.length ? createContents(entries, navigate, true, filterChapters) : null;
         renderOutlinePanel();
     }
 
@@ -1953,8 +1981,6 @@
     function clearReadingChrome() {
         outlineControls = null;
         outlineToc = null;
-        outlineEntries = [];
-        outlineNavigate = null;
         placeReadingControls();
         renderOutlinePanel();
     }
@@ -2014,9 +2040,17 @@
         });
     }
 
+    // Keep in sync with chapterTitle in internal/cache/text.go.
+    function chapterTitle(line) {
+        const title = line.replace(/^[ \t　]+|[ \t　]+$/g, '');
+        const pattern = /^(?:第[〇零一二三四五六七八九十百千万两0-9]+[章节回卷篇部集]|[Cc][Hh][Aa][Pp][Tt][Ee][Rr][ \t　]+[0-9]+)(?:[ \t　:：、—][^.。!?！？;；<>]*)?$/;
+        if (title.length > 160 || !pattern.test(title) || Array.from(title).length > 80) return '';
+        return new TextEncoder().encode(line).length <= 512 ? title : '';
+    }
+
     function renderTextWithPagination(area, path, html, rawMode = false, remote = null) {
         clearReadingChrome();
-        const isSource = rawMode || (html.startsWith('<pre><code>') && html.endsWith('</code></pre>'));
+        const isSource = remote || rawMode || (html.startsWith('<pre><code>') && html.endsWith('</code></pre>'));
         if (!isSource) {
             area.innerHTML = '<div class="markdown-body">' + html + '</div>';
             const root = area.querySelector('.markdown-body');
@@ -2026,6 +2060,7 @@
             setOutline(entries, entry => focusReadingTarget(area, entry.target));
             return;
         }
+        const reading = !rawMode && /\.(?:txt|text|log|rst|asciidoc|adoc)$/i.test(path);
         const encoded = html.slice('<pre><code>'.length, html.length - '</code></pre>'.length);
         const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
         const raw = rawMode ? html : encoded.replace(/&(?:amp|lt|gt);/g, entity => entities[entity]);
@@ -2035,14 +2070,18 @@
         let requestID = 0;
         let current = null;
         let snapshot = remote?.first;
-        const headings = snapshot?.headings || [];
+        const headings = [];
         const declaration = /^(?:(?:export|default|async|pub|public|abstract)\s+)*(?:function|class|interface|type|enum|struct|trait|def|func|fn)\s+[\w$]+/;
         const section = /^(?:#{1,6}\s+|\[[^\]]+\]\s*$|(?:(?:\/\/|#|\/\*|<!--)\s*(?:[-=#]+\s*|(?:MARK|region|section)\b)))/i;
         const anchor = /^(?:<h[1-6]\b|<[a-z][\w:-]*\b[^>]*\sid\s*=)/i;
-        lines.forEach((line, index) => {
-            const title = line.trim();
-            if (title && (declaration.test(title) || section.test(title) || anchor.test(title))) headings.push({ line: index, label: title.slice(0, 100) });
-        });
+        if (!remote) {
+            for (let index = 0; index < lines.length && headings.length < 500; index++) {
+                const title = reading ? chapterTitle(lines[index]) : lines[index].trim();
+                if (title && (reading || declaration.test(title) || section.test(title) || anchor.test(title))) {
+                    headings.push({ line: index, label: reading ? title : title.slice(0, 100) });
+                }
+            }
+        }
         async function renderPage(requested, focusPage = false) {
             const perPage = linesPerPage;
             const id = ++requestID;
@@ -2053,7 +2092,7 @@
                     const controls = outlineControls;
                     controls?.setAttribute('aria-busy', 'true');
                     try {
-                        const resp = await authFetch(remote.url + '&page=' + requested + '&per_page=' + perPage);
+                        const resp = await authFetch(remote.url + (reading ? '&preview=auto' : '') + '&page=' + requested + '&per_page=' + perPage);
                         if (!resp.ok) throw new Error(httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')'));
                         data = JSON.parse(await readWithProgress(resp));
                     } catch (err) {
@@ -2076,17 +2115,26 @@
             page = data.page;
             const total = data.total_pages;
             const start = data.start_line - 1, end = data.end_line;
-            const container = document.createElement('div'); container.className = 'code-container';
-            container.innerHTML = '<div class="code-header"><span class="code-filename"></span></div><div class="code-content" data-line-offset="' + start + '"><pre><code></code></pre></div>';
-            const suffix = data.start_line + '-' + end + ' / ' + data.total_lines + ')';
-            setReadingLabel(container.querySelector('.code-filename'), path + ' (Lines ' + suffix, path + ' (行 ' + suffix);
+            const container = document.createElement('div');
+            container.dataset.pagedText = '';
+            container.className = reading ? 'text-reader' : 'code-container';
+            if (reading) {
+                container.innerHTML = '<pre class="text-reader-body" data-line-content></pre>';
+            } else {
+                container.innerHTML = '<div class="code-header"><span class="code-filename"></span></div><div class="code-content"><pre><code data-line-content></code></pre></div>';
+                container.querySelector('.code-content').dataset.lineOffset = start;
+                const suffix = data.start_line + '-' + end + ' / ' + data.total_lines + ')';
+                setReadingLabel(container.querySelector('.code-filename'), path + ' (Lines ' + suffix, path + ' (行 ' + suffix);
+            }
+            const body = container.querySelector('[data-line-content]');
             if (data.truncated) {
                 const note = document.createElement('p');
                 setReadingLabel(note, 'Page preview shortened. Download the file for the full text.', '本页预览已截短。请下载文件查看完整内容。');
-                container.querySelector('.code-header').after(note);
+                if (reading) body.before(note); else container.querySelector('.code-header').after(note);
             }
-            container.querySelector('code').textContent = data.content;
-            area.replaceChildren(container); applyLineNumbers();
+            body.textContent = data.content;
+            area.replaceChildren(container);
+            if (!reading) applyLineNumbers();
             if (total > 1) {
                 const controls = document.createElement('nav');
                 controls.className = 'reading-controls';
@@ -2125,28 +2173,27 @@
             }
             container.addEventListener('page-size-change', () => renderPage(Math.floor(start / linesPerPage) + 1));
             area.scrollTop = 0;
-            const code = container.querySelector('code');
-            code.tabIndex = -1;
-            if (focusPage) code.focus({ preventScroll: true });
+            body.tabIndex = -1;
+            if (focusPage) body.focus({ preventScroll: true });
             return true;
         }
 
         function renderToc(entries) {
-            setOutline(entries, jumpToLine);
+            setOutline(entries, jumpToLine, reading);
         }
         async function jumpToLine(entry) {
             const targetPage = Math.floor(entry.line / linesPerPage) + 1;
             if ((targetPage !== page || (remote && current?.per_page !== linesPerPage)) && !await renderPage(targetPage)) return;
             if (remote && remote.loadID !== fileLoadID) return;
-            const code = area.querySelector('.code-container code');
+            const body = area.querySelector('[data-line-content]');
             const offset = current.content.split('\n').slice(0, entry.line - current.start_line + 1)
                 .reduce((sum, line) => sum + line.length + 1, 0);
-            const node = code?.firstChild;
+            const node = body?.firstChild;
             if (!node || entry.line < current.start_line - 1 || entry.line >= current.end_line || offset >= node.length) return;
             const range = document.createRange();
             range.setStart(node, offset);
             range.setEnd(node, offset + 1);
-            focusReadingTarget(area, code, range.getBoundingClientRect());
+            focusReadingTarget(area, body, range.getBoundingClientRect());
         }
         if (!remote) renderToc(headings);
         renderPage(page);

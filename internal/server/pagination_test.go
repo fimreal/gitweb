@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +34,7 @@ func decodePage(t *testing.T, w *httptest.ResponseRecorder) pageResult {
 	t.Helper()
 	var page pageResult
 	if w.Code != 200 || w.Header().Get("X-Gitweb-Text-Page") != "1" {
-		t.Fatalf("status=%d, body=%s", w.Code, w.Body.String())
+		t.Fatalf("status=%d, body prefix=%q", w.Code, w.Body.Bytes()[:min(256, w.Body.Len())])
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
@@ -155,5 +156,44 @@ func TestTextPaginationUpstream(t *testing.T) {
 		if path == "expired.txt" && !strings.Contains(w.Body.String(), "419") {
 			t.Errorf("upstream status not clear: %s", w.Body.String())
 		}
+	}
+}
+
+func TestPlainTextChapterPages(t *testing.T) {
+	start := "# source heading\r\n　第一章　雨夜\r\n正文 & <tag>\nChapter 2: Dawn\n"
+	body := start + strings.Repeat("故事仍在继续。\n", 14000)
+	f := newStreamFixture(t, map[string]string{"novel.TXT": body, "short.text": start, "code.go": body})
+	want := []cache.Heading{{Line: 1, Label: "第一章　雨夜"}, {Line: 3, Label: "Chapter 2: Dawn"}}
+	for _, query := range []string{"preview=auto&per_page=2", "preview=auto&page=2&per_page=3"} {
+		page := decodePage(t, f.fetch(t, "/site/novel.TXT?"+query))
+		if !slices.Equal(page.Headings, want) {
+			t.Fatalf("%s: unexpected headings %+v", query, page.Headings)
+		}
+		if page.Page == 2 && (page.StartLine != 4 || !strings.HasPrefix(page.Content, want[1].Label+"\n")) {
+			t.Fatalf("chapter jump: %+v", page)
+		}
+	}
+	for _, path := range []string{"novel.TXT?preview=source&per_page=2", "novel.TXT?page=2&per_page=2", "code.go?preview=auto&per_page=2"} {
+		page := decodePage(t, f.fetch(t, "/site/"+path))
+		if !slices.Equal(page.Headings, []cache.Heading{{Line: 0, Label: "# source heading"}}) {
+			t.Fatalf("%s: unexpected source headings %+v", path, page.Headings)
+		}
+	}
+	if f.hits.Load() != 2 {
+		t.Fatalf("source and reader should share the disk fill, got %d upstream calls", f.hits.Load())
+	}
+	for _, ext := range []string{"txt", "text", "log", "rst", "asciidoc", "adoc"} {
+		if !isPlainTextReadingExt("." + ext) {
+			t.Errorf("%s should use the plain-text reader", ext)
+		}
+	}
+	for _, ext := range []string{"go", "json", "csv", "tsv"} {
+		if isPlainTextReadingExt("." + ext) {
+			t.Errorf("%s should keep the code/data view", ext)
+		}
+	}
+	short := f.fetch(t, "/site/short.text?preview=auto&per_page=2")
+	if short.Code != 200 || short.Header().Get("X-Gitweb-Text-Page") != "1" || !strings.Contains(short.Body.String(), `"headings":[{"line":1,"label":"第一章　雨夜"}`) {
+		t.Fatalf("short preview: %d %s", short.Code, short.Body.String())
 	}
 }
