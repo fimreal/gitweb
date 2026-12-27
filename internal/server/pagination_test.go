@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +34,7 @@ func decodePage(t *testing.T, w *httptest.ResponseRecorder) pageResult {
 	t.Helper()
 	var page pageResult
 	if w.Code != 200 || w.Header().Get("X-Gitweb-Text-Page") != "1" {
-		t.Fatalf("status=%d, body=%s", w.Code, w.Body.String())
+		t.Fatalf("status=%d, body prefix=%q", w.Code, w.Body.Bytes()[:min(256, w.Body.Len())])
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
@@ -155,5 +156,75 @@ func TestTextPaginationUpstream(t *testing.T) {
 		if path == "expired.txt" && !strings.Contains(w.Body.String(), "419") {
 			t.Errorf("upstream status not clear: %s", w.Body.String())
 		}
+	}
+}
+
+func TestPlainTextChapterPages(t *testing.T) {
+	start := "# source heading\r\n　第一章　雨夜\r\n正文 & <tag>\nChapter 2: Dawn\n# appendix\n"
+	body := start + strings.Repeat("故事仍在继续。\n", 14000)
+	smallText := "\ufeff第一章　小雨\n# source heading\n" + strings.Repeat("短篇正文。\n", 20) + "第二章：归来\nChapter 3: Harbor\n"
+	noChapter := "# plain introduction\n" + strings.Repeat("A quiet paragraph with no section marker.\n", 10000)
+	f := newStreamFixture(t, map[string]string{"novel.TXT": body, "short.text": smallText, "code.go": body, "plain.txt": noChapter, "bom.txt": "\ufeff第一章　雨夜\ntext"})
+	want := []cache.Heading{{Line: 0, Label: "# source heading"}, {Line: 1, Label: "第一章　雨夜", Chapter: true}, {Line: 3, Label: "Chapter 2: Dawn", Chapter: true}, {Line: 4, Label: "# appendix"}}
+	for _, query := range []string{"preview=auto&per_page=2", "preview=auto&page=2&per_page=3"} {
+		page := decodePage(t, f.fetch(t, "/site/novel.TXT?"+query))
+		if !slices.Equal(page.Headings, want) {
+			t.Fatalf("%s: unexpected headings %+v", query, page.Headings)
+		}
+		if page.Page == 2 && (page.StartLine != 4 || !strings.HasPrefix(page.Content, want[2].Label+"\n")) {
+			t.Fatalf("chapter jump: %+v", page)
+		}
+	}
+	for _, path := range []string{"novel.TXT?preview=source&per_page=2", "novel.TXT?page=2&per_page=2", "code.go?preview=auto&per_page=2"} {
+		page := decodePage(t, f.fetch(t, "/site/"+path))
+		wantSource := []cache.Heading{{Line: 0, Label: "# source heading"}, {Line: 4, Label: "# appendix"}}
+		if !slices.Equal(page.Headings, wantSource) {
+			t.Fatalf("%s: unexpected source headings %+v", path, page.Headings)
+		}
+	}
+	if f.hits.Load() != 2 {
+		t.Fatalf("source and reader should share the disk fill, got %d upstream calls", f.hits.Load())
+	}
+	plain := decodePage(t, f.fetch(t, "/site/plain.txt?preview=auto&per_page=2"))
+	if !slices.Equal(plain.Headings, []cache.Heading{{Line: 0, Label: "# plain introduction"}}) {
+		t.Fatalf("plain text without chapters should retain its existing outline: %+v", plain.Headings)
+	}
+	bom := decodePage(t, f.fetch(t, "/site/bom.txt?preview=auto&per_page=2"))
+	if !slices.Equal(bom.Headings, []cache.Heading{{Line: 0, Label: "第一章　雨夜", Chapter: true}}) || !strings.HasPrefix(bom.Content, "\ufeff") {
+		t.Fatalf("BOM chapter response: %+v", bom)
+	}
+	merged := mergePlainTextHeadings([]cache.Heading{{Line: 9, Label: "late"}, {Line: 1, Label: "same"}}, []cache.Heading{{Line: 1, Label: "chapter", Chapter: true}, {Line: 4, Label: "middle", Chapter: true}})
+	if !slices.Equal(merged, []cache.Heading{{Line: 1, Label: "same"}, {Line: 4, Label: "middle", Chapter: true}, {Line: 9, Label: "late"}}) {
+		t.Fatalf("merged outline is not sorted/deduplicated: %+v", merged)
+	}
+	bounded := mergePlainTextHeadings(nil, func() []cache.Heading {
+		entries := make([]cache.Heading, cache.MaxHeadings+100)
+		for i := range entries {
+			entries[i] = cache.Heading{Line: i, Label: "chapter", Chapter: true}
+		}
+		return entries
+	}())
+	if len(bounded) != cache.MaxHeadings || bounded[0].Line != 0 || bounded[len(bounded)-1].Line != cache.MaxHeadings-1 {
+		t.Fatalf("combined outline cap/order: len=%d first=%+v last=%+v", len(bounded), bounded[0], bounded[len(bounded)-1])
+	}
+	for _, ext := range []string{"txt", "text", "log", "rst", "asciidoc", "adoc"} {
+		if !isPlainTextReadingExt("." + ext) {
+			t.Errorf("%s should use the plain-text reader", ext)
+		}
+	}
+	for _, ext := range []string{"go", "json", "csv", "tsv"} {
+		if isPlainTextReadingExt("." + ext) {
+			t.Errorf("%s should keep the code/data view", ext)
+		}
+	}
+	short := f.fetch(t, "/site/short.text?preview=auto&per_page=2")
+	shortPage := decodePage(t, short)
+	wantShort := []cache.Heading{{Line: 0, Label: "第一章　小雨", Chapter: true}, {Line: 1, Label: "# source heading"}, {Line: 22, Label: "第二章：归来", Chapter: true}, {Line: 23, Label: "Chapter 3: Harbor", Chapter: true}}
+	if !slices.Equal(shortPage.Headings, wantShort) || !strings.HasPrefix(shortPage.Content, "\ufeff") {
+		t.Fatalf("short preview: %d %s", short.Code, short.Body.String())
+	}
+	direct := f.fetch(t, "/site/short.text")
+	if direct.Code != 200 || !strings.Contains(direct.Header().Get("Content-Type"), "text/html") || !strings.Contains(direct.Body.String(), "<pre><code>") {
+		t.Fatalf("direct file view changed: %d %s", direct.Code, direct.Body.String())
 	}
 }

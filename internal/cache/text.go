@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hashicorp/golang-lru/v2"
 	"golang.org/x/sync/singleflight"
@@ -25,6 +26,9 @@ const (
 	// Cap the disk cache even if an operator disables the provider size limit.
 	MaxTextBytes = 128 << 20
 )
+
+// MaxHeadings is the shared cap for source and chapter outline entries.
+const MaxHeadings = maxHeadings
 
 var (
 	ErrTextBusy     = errors.New("text preview cache is busy")
@@ -61,11 +65,13 @@ type TextFile struct {
 	Lines    int
 	offsets  []int64
 	Headings []Heading
+	Chapters []Heading
 }
 
 type Heading struct {
-	Line  int    `json:"line"`
-	Label string `json:"label"`
+	Line    int    `json:"line"`
+	Label   string `json:"label"`
+	Chapter bool   `json:"chapter,omitempty"`
 }
 
 func (s *TextStore) open(key string) (*TextFile, *os.File, error) {
@@ -86,7 +92,7 @@ func (s *TextStore) open(key string) (*TextFile, *os.File, error) {
 
 // Load merges cache fills, not reads: each caller receives its own descriptor.
 // Canceled callers stop waiting; the shared download is bounded by the provider timeout.
-func (s *TextStore) Load(ctx context.Context, key string, fetch func() (io.ReadCloser, error)) (*TextFile, *os.File, error) {
+func (s *TextStore) Load(ctx context.Context, key string, indexChapters bool, fetch func() (io.ReadCloser, error)) (*TextFile, *os.File, error) {
 	s.mu.Lock()
 	t, f, err := s.open(key)
 	s.mu.Unlock()
@@ -115,7 +121,7 @@ func (s *TextStore) Load(ctx context.Context, key string, fetch func() (io.ReadC
 			return nil, err
 		}
 		defer body.Close()
-		t, err = writeText(body)
+		t, err = writeText(body, indexChapters)
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +199,7 @@ func (s *TextStore) RunJanitor(ctx context.Context) {
 	}
 }
 
-func writeText(body io.Reader) (*TextFile, error) {
+func writeText(body io.Reader, indexChapters bool) (*TextFile, error) {
 	f, err := os.CreateTemp("", "gitweb-text-*")
 	if err != nil {
 		return nil, err
@@ -213,6 +219,9 @@ func writeText(body io.Reader) (*TextFile, error) {
 		return nil, err
 	}
 	text := &TextFile{name: f.Name(), Size: size, Headings: []Heading{}}
+	if indexChapters {
+		text.Chapters = []Heading{}
+	}
 	reader := bufio.NewReader(f)
 	var offset, next int64
 	label := make([]byte, 0, headingBytes)
@@ -232,9 +241,14 @@ func writeText(body io.Reader) (*TextFile, error) {
 			if text.Lines%indexStride == 0 {
 				text.offsets = append(text.offsets, offset)
 			}
-			title := strings.TrimSpace(string(label))
-			if title != "" && headingPattern.MatchString(title) {
+			if title := strings.TrimSpace(string(label)); title != "" && headingPattern.MatchString(title) {
 				text.Headings = append(text.Headings, Heading{Line: text.Lines, Label: title})
+			}
+			// A candidate must fit in this single, complete read (no clipped prefix).
+			if indexChapters && len(text.Chapters) < maxHeadings && next-offset == int64(len(part)) {
+				if title := chapterTitle(bytes.TrimSuffix(part, []byte{'\n'}), text.Lines == 0); title != "" {
+					text.Chapters = append(text.Chapters, Heading{Line: text.Lines, Label: title})
+				}
 			}
 			label = label[:0]
 			text.Lines++
@@ -253,6 +267,23 @@ func writeText(body io.Reader) (*TextFile, error) {
 }
 
 var headingPattern = regexp.MustCompile(`(?i)^(?:(?:(?:export|default|async|pub|public|abstract)\s+)*(?:function|class|interface|type|enum|struct|trait|def|func|fn)\s+[\w$]+|#{1,6}\s+|\[[^\]]+\]\s*$|(?://|#|/\*|<!--)\s*(?:[-=#]+|(?:MARK|region|section)\b)|<h[1-6]\b|<[a-z][\w:-]*\b[^>]*\sid\s*=)`)
+
+// Keep in sync with chapterTitle in viewer.html (small-file previews).
+var chapterPattern = regexp.MustCompile(`^(?:第[〇零一二三四五六七八九十百千万两0-9]+[章节回卷篇部集]|[Cc][Hh][Aa][Pp][Tt][Ee][Rr][ \t　]+[0-9]+)(?:[ \t　:：、—][^.。!?！？;；<>]*)?$`)
+
+func chapterTitle(line []byte, firstLine bool) string {
+	if len(line) > 512 || !utf8.Valid(line) {
+		return ""
+	}
+	if firstLine {
+		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
+	}
+	title := strings.Trim(string(line), " \t　")
+	if utf8.RuneCountInString(title) > 80 || !chapterPattern.MatchString(title) {
+		return ""
+	}
+	return title
+}
 
 func copyNormalized(dst io.Writer, src io.Reader) (int64, error) {
 	buf := make([]byte, 32<<10)

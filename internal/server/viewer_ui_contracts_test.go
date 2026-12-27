@@ -18,15 +18,15 @@ func TestViewerContentsAndPaginationContracts(t *testing.T) {
 	}
 	html := string(tpl)
 	for _, want := range []string{
-		"function createContents(entries, navigate, inline = false)",
+		"function createContents(entries, navigate, inline = false, filterChapters = false)",
 		"if (!entries.length) return;",
 		"toc.className = 'viewer-toc';",
 		"button.className = 'viewer-toc-item'",
 		"button.textContent = entry.label",
 		"button.addEventListener('click', () => { if (!inline) toc.open = false; navigate(entry); });",
 		"if (inline) {\n            toc.open = true;",
-		"outlineToc = outlineEntries.length ? createContents(outlineEntries, navigate, true) : null;",
-		"createContents(outlineEntries, navigate, true)",
+		"outlineToc = entries?.length ? createContents(entries, navigate, true, filterChapters) : null;",
+		"createContents(entries, navigate, true, filterChapters)",
 		"function renderTextWithPagination(",
 		"controls.className = 'reading-controls';",
 		"previous.disabled = page === 1",
@@ -191,7 +191,7 @@ func TestViewerMergedOutlineModeContracts(t *testing.T) {
 		"event.key === 'End'",
 		"if (treeMode === 'toc' && searchOpen) setSearchOpen(false);",
 		"setOutline(entries, entry => focusReadingTarget(area, entry.target));",
-		"setOutline(entries, jumpToLine);",
+		"setOutline(entries, jumpToLine, reading);",
 		"controls.className = 'reading-controls';",
 		"sizeBtn.className = 'reading-page-size';",
 		"setReadingLabel(sizeBtn, linesPerPage + ' / page', '每页 ' + linesPerPage + ' 行');",
@@ -403,6 +403,55 @@ func TestViewerVisibilityQueueAndSettingsLayerContracts(t *testing.T) {
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("viewer.css 缺少 QEST-335/QEST-336 契约 %q", want)
+		}
+	}
+}
+
+func TestPlainTextReaderContracts(t *testing.T) {
+	tpl, err := web.Templates.ReadFile("templates/viewer.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`const reading = !rawMode && /\.(?:txt|text|log|rst|asciidoc|adoc)$/i.test(path);`,
+		`container.className = reading ? 'text-reader' : 'code-container';`,
+		`<pre class="text-reader-body" data-line-content></pre>`,
+		`body.textContent = data.content;`,
+		`if (!reading) applyLineNumbers();`,
+		`#content-area > [data-paged-text]`,
+		`headings.length < 500`,
+		`const chapter = reading ? chapterTitle(lines[index], index === 0) : '';`,
+		`input.setAttribute('aria-controls', 'chapter-results')`,
+		`empty.setAttribute('role', 'status')`,
+		`item.hidden = query ? item.dataset.chapter !== 'true' || !label.includes(query) : false`,
+		`'No matching chapters', '没有匹配的章节'`,
+		`Math.floor(entry.line / linesPerPage) + 1`,
+		`if (!await renderPage(targetPage)) return;`,
+		`outlineControls?.removeAttribute('aria-busy');`,
+		`focusReadingTarget(area, body, range.getBoundingClientRect());`,
+	} {
+		if !strings.Contains(string(tpl), want) {
+			t.Errorf("viewer.html missing plain-text reader contract %q", want)
+		}
+	}
+	css, err := web.Static.ReadFile("static/css/viewer.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), `.text-reader-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }`) {
+		t.Error("reader focus should use one visible focus ring")
+	}
+	for _, selector := range []string{".text-reader", ".text-reader-body"} {
+		_, tail, ok := strings.Cut(string(css), selector+" {")
+		rule, _, _ := strings.Cut(tail, "}")
+		if !ok || strings.Contains(rule, "border") || strings.Contains(rule, "background") {
+			t.Errorf("%s must not add its own frame: %q", selector, rule)
+		}
+		if selector == ".text-reader" && (!strings.Contains(rule, "max-width:") || !strings.Contains(rule, "margin-inline: auto")) {
+			t.Error("plain-text column must be centered and width-limited")
+		}
+		if selector == ".text-reader-body" && !strings.Contains(rule, "white-space: pre-wrap") {
+			t.Error("plain-text body must preserve line breaks and wrap")
 		}
 	}
 }
