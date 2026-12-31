@@ -303,6 +303,7 @@
 
 <script src="/static/js/toast.js"></script>
 <script src="/static/js/visibility.js"></script>
+<script src="/static/js/viewer-navigation.js"></script>
 <script nonce="{{ .Nonce }}">
 (function () {
     const pathID = '{{ .PathID }}';
@@ -316,9 +317,14 @@
     let outlineToc = null; // 当前文件的目录 DOM（挂到浮动面板，点击跳转复用原逻辑）
     let outlineControls = null; // 当前文件分页控件（按模式在阅读栏与面板底部间迁移）
     let currentPath = '';
+    const defaultRef = '{{ .DefaultRef }}' || '{{ .Ref }}';
+    const repoURL = new URL(gitURL);
+    const viewerRoot = '/' + pathID + '/';
+    let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
+    const initialURL = GitViewerNavigation.read(new URL(location.href), viewerRoot, defaultRef);
+    currentRef = initialURL.ref;
     let fileLoadID = 0;
     let viewSourceMode = false; // 源码模式：true=当前 content-area 显示原始源码
-    let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
     let authResolve = null; // 凭据弹窗的 resolve
     let authFromButton = false; // 凭据弹窗由「凭据」按钮触发（提交后需手动重载文件树）
     let authFailed = false; // 上次凭据是否无效（用于弹窗显示错误提示）
@@ -782,6 +788,7 @@
     // switchRef 切换到任意 ref（分支/tag/commit）：改 currentRef、更新顶部分支名、重载文件树。
     function switchRef(ref) {
         currentRef = ref;
+        updateViewerURL('', "", true);
         contentCache.clear(); // 键虽带 ref，旧 ref 的条目此后永远命中不了，只是白占内存
         const nameEl = document.getElementById('branch-name');
         if (nameEl) nameEl.textContent = ref;
@@ -1431,11 +1438,61 @@
         return html;
     }
 
+    function updateViewerURL(path, hash = '', replace = false) {
+        const next = GitViewerNavigation.pageURL(location.href, viewerRoot, { path, ref: currentRef, hash }, defaultRef);
+        const method = replace ? 'replaceState' : 'pushState';
+        if (next.href !== location.href) history[method]({ path, ref: currentRef }, '', next.href);
+    }
+
+    function markActivePath(path) {
+        document.querySelectorAll('.file-item').forEach(f => f.classList.toggle('active', f.dataset.path === path));
+    }
+
+    function attachMarkdownLinks(root, file) {
+        root.querySelectorAll('a[href]').forEach(link => {
+            const target = GitViewerNavigation.resolveLink(link.getAttribute('href'), {
+                file, ref: currentRef, repoURL, provider: '{{ .Provider }}', knownRefs: [currentRef]
+            });
+            if (!target) { link.removeAttribute('href'); return; }
+            if (target.external) {
+                link.href = target.external;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                return;
+            }
+            link.href = GitViewerNavigation.pageURL(location.href, viewerRoot, target, defaultRef).href;
+            link.addEventListener('click', event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                currentRef = target.ref || currentRef;
+                updateViewerURL(target.path, target.hash);
+                const directory = target.path.endsWith('/');
+                if (directory) {
+                    const dir = target.path.replace(/\/$/, '');
+                    document.querySelectorAll('.folder-item').forEach(folder => {
+                        const label = folder.querySelector('.folder-name')?.textContent;
+                        const parent = folder.parentElement?.closest('.folder-children');
+                        const prefix = parent?.previousElementSibling?.querySelector('.folder-name')?.textContent;
+                        if (label === dir.split('/').pop() && (!prefix || dir.startsWith(prefix + '/'))) {
+                            const children = folder.nextElementSibling;
+                            if (children?.classList.contains('folder-children')) children.style.display = 'block';
+                            folder.classList.add('open');
+                        }
+                    });
+                    return;
+                }
+                markActivePath(target.path);
+                loadFile(target.path);
+            });
+        });
+    }
+
     function attachTreeEvents() {
         document.querySelectorAll('.file-item').forEach(item => {
             item.addEventListener('click', () => {
                 const path = item.dataset.path;
                 loadFile(path);
+                updateViewerURL(path);
                 document.querySelectorAll('.file-item').forEach(f => f.classList.remove('active'));
                 item.classList.add('active');
             });
@@ -1698,6 +1755,7 @@
     async function loadFile(path) {
         const loadID = ++fileLoadID, url = previewURL(path);
         currentPath = path;
+        updateViewerURL(path);
         clearReadingChrome();
         const area = document.getElementById('content-area');
         // 源码模式下切换文件：保持源码模式（图片无源码，走正常渲染）
@@ -2055,10 +2113,16 @@
         if (!isSource) {
             area.innerHTML = '<div class="markdown-body">' + html + '</div>';
             const root = area.querySelector('.markdown-body');
+            attachMarkdownLinks(root, path);
             const entries = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(target => ({
                 target, label: target.textContent.trim(), depth: Number(target.tagName.slice(1)) - 1
             })).filter(entry => entry.label);
             setOutline(entries, entry => focusReadingTarget(area, entry.target));
+            if (initialHashPending && path === initialURL.path) {
+                initialHashPending = false;
+                const heading = root.querySelector(initialURL.hash);
+                if (heading) focusReadingTarget(area, heading);
+            }
             return;
         }
         const reading = !rawMode && /\.(?:txt|text|log|rst|asciidoc|adoc)$/i.test(path);
@@ -2203,11 +2267,18 @@
     }
 
     // ---------- 首屏：自动加载 README ----------
+    let restoredInitialPath = false;
+    let initialHashPending = !!initialURL.hash;
     function autoOpenDefault() {
+        if (!restoredInitialPath && initialURL.path && allFiles.some(f => f.path === initialURL.path)) {
+            restoredInitialPath = true; loadFile(initialURL.path); markActivePath(initialURL.path); return;
+        }
+        restoredInitialPath = true;
         const candidates = ['README.md', 'readme.md', 'README.MD', 'index.html', 'README.txt', 'README'];
         for (const c of candidates) {
             if (allFiles.some(f => f.path === c)) {
                 loadFile(c);
+                updateViewerURL(c, "", true);
                 // 高亮文件树
                 const target = document.querySelector('.file-item[data-path="' + c + '"]');
                 if (target) target.classList.add('active');
@@ -3483,6 +3554,12 @@
         initBranchSwitcher();
         restoreAuthFromLocal();
         loadFileTree().then(autoOpenDefault);
+        window.addEventListener('popstate', () => {
+            const target = GitViewerNavigation.read(new URL(location.href), viewerRoot, defaultRef);
+            currentRef = target.ref;
+            if (target.path && allFiles.some(f => f.path === target.path)) { markActivePath(target.path); loadFile(target.path); }
+            else if (!target.path) autoOpenDefault();
+        });
 
         const refreshBtn = document.getElementById('refresh-tree-btn');
         if (refreshBtn) {

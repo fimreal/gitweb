@@ -138,8 +138,7 @@ func (s *Server) SetupRoutes() *gin.Engine {
 		api.PATCH("/sites/:pathid/hidden", s.handleSetHidden)
 	}
 
-	// /:pathid/*filepath 同时承载 viewer 页面（空 filepath）与文件内容（有 filepath）。
-	// Gin 不允许 catch-all 与独立 /:pathid/ 路由共存，故合并到一条路由，空路径走 viewer。
+	// 根路径和 ?view=1 深链接共用 viewer；原文件地址仍返回文件内容。
 	r.GET("/:pathid/*filepath", s.handleSiteFile)
 
 	return r
@@ -688,8 +687,12 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 		return
 	}
 
-	// 空 filepath：返回 viewer 页面骨架，下发严格 CSP（带本页 nonce）。
-	if filepath == "" {
+	// raw/embed retain priority on the existing file endpoint. Gin has already
+	// decoded URL.Path; do not unescape filepath a second time.
+	raw := c.Query("raw") == "1"
+	embed := c.Query("embed") == "1"
+	ref := effectiveRef(c, site.Ref)
+	if filepath == "" || (c.Query("view") == "1" && !raw && !embed) {
 		nonce, err := newNonce()
 		if err != nil {
 			c.HTML(http.StatusInternalServerError, "error.html", gin.H{
@@ -704,7 +707,8 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 		c.HTML(http.StatusOK, "viewer.html", gin.H{
 			"PathID":        pathID,
 			"GitURL":        site.GitURL,
-			"Ref":           site.Ref,
+			"Ref":           ref,
+			"DefaultRef":    site.Ref,
 			"Provider":      site.Provider,
 			"CreatedAt":     site.CreatedAt,
 			"HasPresetAuth": site.Auth != nil, // 预置了凭据（私有仓库预置）；运行时注册恒为 false
@@ -719,14 +723,6 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	// 凭据从请求头透传（运行时输入），仅用于当前请求，不写入缓存或持久化存储；只有其哈希指纹参与缓存键隔离。
 	auth := authFromHeader(c, site.Auth)
 
-	// ?ref= 临时切换分支（不写入 state）。缓存键带上 ref，避免不同分支同路径串缓存。
-	ref := effectiveRef(c, site.Ref)
-
-	// ?raw=1 强制以 text/plain 返回原始源码（用于 HTML/MD/Text 的"查看源码"）。
-	raw := c.Query("raw") == "1"
-	// ?embed=1 返回独立渲染页面（用于分享链接，只渲染文件内容，无 viewer chrome）。
-	embed := c.Query("embed") == "1"
-
 	// 缓存键必须隔离凭据：私有仓库一旦被带凭据抓取过，匿名访客若与它共享
 	// pathid:ref:filepath 就会在 TTL 内直接命中缓存拿到内容。键里只放凭据的
 	// 截断 sha256 指纹（provider.AuthFingerprint，与 Fetch 的 singleflight 合并键
@@ -735,6 +731,10 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	// raw 模式缓存的是原始字节，和非 raw 的渲染片段不同，需单独缓存。
 	cacheKey := fmt.Sprintf("%s:%s:%s:%s", pathID, ref, filepath, provider.AuthFingerprint(auth))
 	kind := s.renderer.Kind(filepath)
+	safePreview := !raw && !embed && c.Query("preview") == "auto" && (kind == render.KindMarkdown || kind == render.KindText)
+	if safePreview {
+		cacheKey = "viewer-preview:" + cacheKey
+	}
 	if !raw && !embed {
 		preview := c.Query("preview")
 		source := preview == "source"
@@ -812,7 +812,11 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 			})
 			return
 		case render.KindMarkdown, render.KindText:
-			rendered, err := s.renderer.Render(filepath, content)
+			render := s.renderer.Render
+			if safePreview {
+				render = s.renderer.RenderViewer
+			}
+			rendered, err := render(filepath, content)
 			if err != nil {
 				c.HTML(http.StatusInternalServerError, "error.html", gin.H{
 					"Code":    500,
@@ -840,7 +844,11 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	// 二进制/图片/HTML：直接缓存原始字节并透传；md/txt：缓存渲染片段。
 	switch kind {
 	case render.KindMarkdown, render.KindText:
-		rendered, err := s.renderer.Render(filepath, content)
+		render := s.renderer.Render
+		if safePreview {
+			render = s.renderer.RenderViewer
+		}
+		rendered, err := render(filepath, content)
 		if err != nil {
 			c.HTML(http.StatusInternalServerError, "error.html", gin.H{
 				"Code":    500,

@@ -329,3 +329,20 @@ func TestRenderedTypesStayBuffered(t *testing.T) {
 		t.Errorf("embed body = %q, want rendered markdown inside the embed page", got)
 	}
 }
+
+func TestViewerDeepLinkAndSafeMarkdownPreview(t *testing.T) {
+	files := map[string]string{"README.md": "# Readme\n\n<script>alert(1)</script>\n", "docs/a b.md": "# Deep\n"}
+	f := newStreamFixture(t, files)
+	viewer := f.fetch(t, "/site/docs/a%20b.md?ref=main&view=1")
+	if viewer.Code != http.StatusOK || !strings.Contains(viewer.Body.String(), `initialURL`) {
+		t.Fatalf("deep link should render the viewer: status=%d", viewer.Code)
+	}
+	preview := f.fetch(t, "/site/README.md?preview=auto&per_page=100")
+	if preview.Code != http.StatusOK || strings.Contains(preview.Body.String(), "<script>") {
+		t.Fatalf("viewer markdown should escape raw HTML: status=%d body=%q", preview.Code, preview.Body.String())
+	}
+	raw := f.fetch(t, "/site/README.md?raw=1")
+	if raw.Body.String() != files["README.md"] {
+		t.Fatal("raw endpoint must retain precedence")
+	}
+}

@@ -69,7 +69,7 @@ var textFiles = map[string]bool{
 }
 
 type Renderer struct {
-	md goldmark.Markdown
+	md, safeMD goldmark.Markdown
 	// extraTextExts 是部署方通过配置追加的可渲染文本扩展名（已规范化为小写带点）。
 	// 与 renderableExts 分开存放：内置表保持只读，实例间互不影响，不开配置时行为不变。
 	extraTextExts map[string]bool
@@ -78,11 +78,12 @@ type Renderer struct {
 // New 构造 Renderer。extraTextExts 为追加的可渲染文本扩展名，
 // 取值可带或不带前导点、大小写不敏感；空值与空白项被忽略。
 func New(extraTextExts ...string) *Renderer {
-	md := goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.Table, extension.Strikethrough),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-		goldmark.WithRendererOptions(html.WithUnsafe()),
-	)
+	newMarkdown := func(options ...goldmark.Option) goldmark.Markdown {
+		return goldmark.New(append([]goldmark.Option{
+			goldmark.WithExtensions(extension.GFM, extension.Table, extension.Strikethrough),
+			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		}, options...)...)
+	}
 	extra := make(map[string]bool, len(extraTextExts))
 	for _, e := range extraTextExts {
 		e = strings.ToLower(strings.TrimSpace(e))
@@ -94,7 +95,7 @@ func New(extraTextExts ...string) *Renderer {
 		}
 		extra[e] = true
 	}
-	return &Renderer{md: md, extraTextExts: extra}
+	return &Renderer{md: newMarkdown(goldmark.WithRendererOptions(html.WithUnsafe())), safeMD: newMarkdown(), extraTextExts: extra}
 }
 
 // IsRenderable 报告该文件是否可在 viewer 中预览（文本/图片）。
@@ -138,27 +139,36 @@ func (r *Renderer) Kind(path string) Kind {
 // Render 把文件字节渲染为 HTML 片段（不含外层骨架，由前端注入容器）。
 // page 参数保留以便未来服务端分页，当前前端分页，始终渲染全文。
 func (r *Renderer) Render(path string, content []byte) (string, error) {
+	return r.render(path, content, r.md)
+}
+
+// RenderViewer omits raw Markdown HTML before the fragment enters the viewer DOM.
+func (r *Renderer) RenderViewer(path string, content []byte) (string, error) {
+	return r.render(path, content, r.safeMD)
+}
+
+func (r *Renderer) render(path string, content []byte, md goldmark.Markdown) (string, error) {
 	// CSV/TSV：转成 Markdown 表格语法后走 goldmark，输出 <table>。
 	// 解析失败时回退到纯文本，保证源码可读。
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".csv":
-		return r.renderCSV(content, false)
+		return r.renderCSV(content, false, md)
 	case ".tsv":
-		return r.renderCSV(content, true)
+		return r.renderCSV(content, true, md)
 	}
 	switch r.Kind(path) {
 	case KindHTML:
 		return string(content), nil
 	case KindMarkdown:
-		return r.renderMarkdown(content)
+		return renderMarkdown(md, content)
 	default:
 		return r.renderPlainText(content), nil
 	}
 }
 
-func (r *Renderer) renderMarkdown(content []byte) (string, error) {
+func renderMarkdown(md goldmark.Markdown, content []byte) (string, error) {
 	var buf bytes.Buffer
-	if err := r.md.Convert(content, &buf); err != nil {
+	if err := md.Convert(content, &buf); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
@@ -166,7 +176,7 @@ func (r *Renderer) renderMarkdown(content []byte) (string, error) {
 
 // renderCSV 把 CSV/TSV 转成 Markdown 表格语法，再走 goldmark 输出 <table>。
 // 解析失败（非法 CSV）或空内容时回退到纯文本展示，保证源码可读。
-func (r *Renderer) renderCSV(content []byte, tabSeparated bool) (string, error) {
+func (r *Renderer) renderCSV(content []byte, tabSeparated bool, md goldmark.Markdown) (string, error) {
 	reader := csv.NewReader(bytes.NewReader(content))
 	if tabSeparated {
 		reader.Comma = '\t'
@@ -187,7 +197,7 @@ func (r *Renderer) renderCSV(content []byte, tabSeparated bool) (string, error) 
 	for _, row := range records[1:] {
 		b.WriteString("| " + strings.Join(escapeMarkdownRow(row), " | ") + " |\n")
 	}
-	return r.renderMarkdown([]byte(b.String()))
+	return renderMarkdown(md, []byte(b.String()))
 }
 
 // escapeMarkdownRow 转义单元格内容以适配 Markdown 表格语法：
