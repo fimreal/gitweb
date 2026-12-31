@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestAnonymous404DisambiguationAcrossProviders 锁定 QEST-404 核心修复：
@@ -305,4 +306,117 @@ func TestRepoMetadataURLShapes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMetadataProbeConsumesHostRateLimit 验证匿名 404 元数据探测纳入同一 host 的限流预算：
+//   - 预算耗尽时探测直接返回 ErrRateLimited，不再发出上游元数据请求；
+//   - 重复匿名 404 每次消耗 2 个配额（主请求 + 元数据探测），总上游请求受同一 host 限流约束；
+//   - Gitea raw 多 ref 探测全 404 后触发元数据探测时同样受同一 host 限流约束；
+//   - 正常 200 路径不触发探测，仅消耗 1 个配额。
+func TestMetadataProbeConsumesHostRateLimit(t *testing.T) {
+	t.Run("probe blocked when host budget exhausted", func(t *testing.T) {
+		var treeHits, metaHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/repos/o/repo" {
+				metaHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"id":1,"private":false}`))
+				return
+			}
+			treeHits.Add(1)
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		// burst=1：入口消耗掉唯一令牌后，元数据探测必须被同一 host limiter 拦截。
+		m := NewManager(3*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 1, srv.URL)
+		if _, err := m.FetchTree(context.Background(), "github", srv.URL+"/o/repo", "missing", nil); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("FetchTree err = %v, want ErrRateLimited", err)
+		}
+		if got := treeHits.Load(); got != 1 {
+			t.Errorf("tree hits = %d, want 1", got)
+		}
+		if got := metaHits.Load(); got != 0 {
+			t.Errorf("metadata probe hits = %d, want 0 when host limiter is exhausted", got)
+		}
+	})
+
+	t.Run("repeated anonymous 404 stays within host budget", func(t *testing.T) {
+		var treeHits, metaHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/repos/o/repo" {
+				metaHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"id":1,"private":false}`))
+				return
+			}
+			treeHits.Add(1)
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		// burst=4：每次匿名 404（主请求 + 元数据探测）消耗 2 个令牌，仅允许完整完成 2 次，第 3 次在入口即限流。
+		m := NewManager(3*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 4, srv.URL)
+		for i := 1; i <= 2; i++ {
+			if _, err := m.FetchTree(context.Background(), "github", srv.URL+"/o/repo", "missing", nil); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("attempt %d err = %v, want ErrNotFound", i, err)
+			}
+		}
+		if _, err := m.FetchTree(context.Background(), "github", srv.URL+"/o/repo", "missing", nil); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("attempt 3 err = %v, want ErrRateLimited", err)
+		}
+		if got := treeHits.Load(); got != 2 {
+			t.Errorf("tree hits = %d, want 2", got)
+		}
+		if got := metaHits.Load(); got != 2 {
+			t.Errorf("metadata probe hits = %d, want 2", got)
+		}
+	})
+
+	t.Run("gitea raw fallback probe blocked when host budget exhausted", func(t *testing.T) {
+		var metaHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/repos/o/repo" {
+				metaHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"id":1,"private":false}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		m := NewManager(3*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 1, "")
+		if _, err := m.Fetch(context.Background(), "gitea", srv.URL+"/o/repo", "missing", "README.md", nil); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("Fetch err = %v, want ErrRateLimited", err)
+		}
+		if got := metaHits.Load(); got != 0 {
+			t.Errorf("metadata probe hits = %d, want 0 when host limiter is exhausted", got)
+		}
+	})
+
+	t.Run("happy path 200 consumes only one token", func(t *testing.T) {
+		var metaHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/repos/o/repo" {
+				metaHits.Add(1)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"tree":[{"path":"README.md","type":"blob","size":2}]}`))
+		}))
+		defer srv.Close()
+
+		m := NewManager(3*time.Second, "", "", []string{"127.0.0.1", "localhost"}, nil, 1<<20, 2, srv.URL)
+		for i := 1; i <= 2; i++ {
+			if _, err := m.FetchTree(context.Background(), "github", srv.URL+"/o/repo", "main", nil); err != nil {
+				t.Fatalf("attempt %d err = %v, want nil", i, err)
+			}
+		}
+		if _, err := m.FetchTree(context.Background(), "github", srv.URL+"/o/repo", "main", nil); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("attempt 3 err = %v, want ErrRateLimited", err)
+		}
+		if got := metaHits.Load(); got != 0 {
+			t.Errorf("metadata probe hits = %d, want 0 on 200 path", got)
+		}
+	})
 }

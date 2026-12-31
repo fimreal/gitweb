@@ -82,6 +82,8 @@ type providerBase struct {
 	// CDN（如 raw.githubusercontent.com）于是改用 chunked 且**不回 content-length** ——
 	// 流式进度条的分母当场消失。实测同一文件：带 gzip 时长度未知，identity 时精确。
 	identity bool
+	// allowHost 在发起额外上游探测前扣减同一 host 的限流配额（由 Manager.base 注入）。
+	allowHost func(host string) bool
 }
 
 // useGitHubEnterprise 报告仓库所在 host 是否就是配置的 GitHub 企业版实例。
@@ -262,6 +264,7 @@ func (b providerBase) repoMetadataURL(providerName, gitURL string) (string, erro
 
 // disambiguateAnonymousNotFound 在匿名请求收到上游 404 时，探测仓库元数据端点以区分
 // 「公开仓库的分支/文件不存在」与「私有仓库需要鉴权」：
+//   - 探测前先消耗同一 host 的限流配额，超限直接返回 ErrRateLimited（不发探测请求）；
 //   - 仓库元数据匿名返回 200（且非登录重定向/HTML 页）→ 仓库公开，返回 ErrNotFound；
 //   - 仓库元数据返回 403 限流或 429 → 返回 ErrRateLimited；
 //   - 其余情况（401/403/404/登录重定向/探测失败）→ 保守维持 ErrAuthRequired，
@@ -271,6 +274,11 @@ func (b providerBase) disambiguateAnonymousNotFound(ctx context.Context, client 
 	metaURL, err := b.repoMetadataURL(providerName, gitURL)
 	if err != nil {
 		return fallback
+	}
+	if b.allowHost != nil {
+		if host := extractHost(gitURL); host != "" && !b.allowHost(host) {
+			return ErrRateLimited
+		}
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -416,6 +424,9 @@ func (m *Manager) base(identity bool) providerBase {
 		githubBase:     m.githubBase,
 		githubBaseHost: m.githubBaseHost,
 		identity:       identity,
+		allowHost: func(host string) bool {
+			return m.getLimiter(host).Allow()
+		},
 	}
 }
 
