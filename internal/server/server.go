@@ -751,7 +751,7 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	if raw {
 		cacheKey += ":raw"
 	}
-	if cached, ok := s.cache.Get(cacheKey); ok {
+	if cached, ok := s.cache.Get(cacheKey); ok && (!embed || raw) {
 		if raw {
 			c.Data(http.StatusOK, "text/plain; charset=utf-8", cached)
 		} else {
@@ -794,51 +794,31 @@ func (s *Server) handleSiteFile(c *gin.Context) {
 	// HTML 文件本身已是完整页面，直接透传；其余类型渲染后套 embed 模板。
 	if embed {
 		filename := path.Base(filepath)
-		repoName := repoNameFromURL(site.GitURL)
+		data := gin.H{"PathID": pathID, "RepoName": repoNameFromURL(site.GitURL), "Ref": ref, "Filename": filename}
 		switch kind {
 		case render.KindHTML:
-			s.cache.Set(cacheKey, content)
+			c.Header("Content-Security-Policy", "sandbox; script-src 'none'")
 			c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 			return
 		case render.KindImage:
-			s.cache.Set(cacheKey, content)
-			imgURL := "/" + pathID + "/" + filepath + "?ref=" + ref
-			c.HTML(http.StatusOK, "embed.html", gin.H{
-				"PathID":   pathID,
-				"RepoName": repoName,
-				"Ref":      ref,
-				"Filename": filename,
-				"Content":  `<div class="image-container"><img src="` + imgURL + `" alt="` + filename + `"></div>`,
-			})
-			return
+			imgURL := url.URL{Path: "/" + pathID + "/" + filepath, RawQuery: url.Values{"ref": {ref}}.Encode()}
+			data["ImageURL"] = imgURL.String()
 		case render.KindMarkdown, render.KindText:
-			render := s.renderer.Render
-			if safePreview {
-				render = s.renderer.RenderViewer
-			}
-			rendered, err := render(filepath, content)
+			rendered, err := s.renderer.RenderViewer(filepath, content)
 			if err != nil {
 				c.HTML(http.StatusInternalServerError, "error.html", gin.H{
-					"Code":    500,
-					"Message": "Render failed: " + err.Error(),
+					"Code": 500, "Message": "Render failed: " + err.Error(),
 				})
 				return
 			}
-			s.cache.Set(cacheKey, []byte(rendered))
-			c.HTML(http.StatusOK, "embed.html", gin.H{
-				"PathID":   pathID,
-				"RepoName": repoName,
-				"Ref":      ref,
-				"Filename": filename,
-				"Content":  rendered,
-			})
-			return
+			data["Content"] = rendered
 		default:
-			// 二进制/不支持预览的文件：直接透传（触发下载）
-			s.cache.Set(cacheKey, content)
 			s.serveContent(c, filepath, content)
 			return
 		}
+		c.Header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; base-uri 'none'; form-action 'none'")
+		c.HTML(http.StatusOK, "embed.html", data)
+		return
 	}
 
 	// 二进制/图片/HTML：直接缓存原始字节并透传；md/txt：缓存渲染片段。

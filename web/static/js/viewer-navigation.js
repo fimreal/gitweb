@@ -7,15 +7,15 @@ const GitViewerNavigation = (() => {
 
     function read(url, root, defaultRef) {
         const ref = (url.searchParams.get('ref') || '').trim();
-        let path = '';
+        let path = null;
         if (url.pathname.startsWith(root)) {
             try {
                 // The server also decodes the path once. Encoded separators are equivalent to slashes.
                 const decoded = decodeURIComponent(url.pathname.slice(root.length));
-                if (decoded.split('/').every(validSegment)) path = decoded;
+                if (!decoded || decoded.replace(/\/$/, '').split('/').every(part => part && validSegment(part))) path = decoded;
             } catch (_) { /* malformed URL */ }
         }
-        return { path, ref: validRef(ref) ? ref : defaultRef, hash: url.hash };
+        return { path, ref: validRef(ref) ? ref : defaultRef, hash: url.hash, explicit: url.searchParams.get('view') === '1' };
     }
 
     function pageURL(base, root, target, defaultRef) {
@@ -25,7 +25,7 @@ const GitViewerNavigation = (() => {
         if (target.ref !== defaultRef || previousRef !== null) {
             if (previousRef !== target.ref) url.searchParams.set('ref', target.ref);
         }
-        if (target.path) url.searchParams.set('view', '1');
+        if (target.path || target.explicit) url.searchParams.set('view', '1');
         else url.searchParams.delete('view');
         // A README may set link query parameters but never replace the view mode or ref.
         if (target.query) {
@@ -35,7 +35,7 @@ const GitViewerNavigation = (() => {
                 for (const value of target.query.getAll(key)) url.searchParams.append(key, value);
             }
         }
-        url.hash = target.hash;
+        url.hash = target.hash || '';
         return url;
     }
 
@@ -113,5 +113,26 @@ const GitViewerNavigation = (() => {
         }
     }
 
-    return { encodePath, validRef, read, pageURL, resolveLink };
+    // Try the rendered ID first, then Unicode, punctuation-stripped forge slugs
+    // from heading text. Duplicate heading slugs use the usual -1, -2 suffixes.
+    function findAnchor(root, hash) {
+        if (!hash) return null;
+        let id;
+        try { id = decodeURIComponent(hash.slice(1)); } catch (_) { return null; }
+        const headings = root.querySelectorAll('h1,h2,h3,h4,h5,h6');
+        const exact = Array.from(headings).find(heading => heading.id === id);
+        if (exact) return exact;
+        const used = new Set();
+        for (const heading of headings) {
+            const base = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
+            if (!base) continue;
+            let slug = base;
+            for (let suffix = 1; used.has(slug); suffix++) slug = base + '-' + suffix;
+            if (slug === id) return heading;
+            used.add(slug);
+        }
+        return null;
+    }
+
+    return { encodePath, validRef, read, pageURL, resolveLink, findAnchor };
 })();

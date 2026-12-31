@@ -334,7 +334,7 @@ func TestViewerDeepLinkAndSafeMarkdownPreview(t *testing.T) {
 	files := map[string]string{"README.md": "# Readme\n\n<script>alert(1)</script>\n", "docs/a b.md": "# Deep\n"}
 	f := newStreamFixture(t, files)
 	viewer := f.fetch(t, "/site/docs/a%20b.md?ref=main&view=1")
-	if viewer.Code != http.StatusOK || !strings.Contains(viewer.Body.String(), `initialURL`) {
+	if viewer.Code != http.StatusOK || !strings.Contains(viewer.Body.String(), `id="content-area"`) {
 		t.Fatalf("deep link should render the viewer: status=%d", viewer.Code)
 	}
 	preview := f.fetch(t, "/site/README.md?preview=auto&per_page=100")
@@ -344,5 +344,47 @@ func TestViewerDeepLinkAndSafeMarkdownPreview(t *testing.T) {
 	raw := f.fetch(t, "/site/README.md?raw=1")
 	if raw.Body.String() != files["README.md"] {
 		t.Fatal("raw endpoint must retain precedence")
+	}
+}
+
+func TestViewerTableAndEmbedRenderWithoutRawHTML(t *testing.T) {
+	files := map[string]string{
+		"data.csv":  "Name,Value\nAlpha,<mark>formatted</mark>\n",
+		"data.tsv":  "Name\tValue\nBeta\t<mark>formatted</mark>\n",
+		"README.md": "# Title\n\n<details>standalone</details>\n",
+		`a" #%.png`: "image bytes",
+		"page.html": "<!doctype html><p>HTML embed</p>",
+	}
+	f := newStreamFixture(t, files)
+	for _, name := range []string{"data.csv", "data.tsv", "README.md"} {
+		t.Run(name, func(t *testing.T) {
+			// Prime the legacy fragment cache before requesting the independent embed.
+			f.fetch(t, "/site/"+name)
+			for _, query := range []string{"?preview=auto&per_page=100", "?view=1&embed=1"} {
+				w := f.fetch(t, "/site/"+name+query)
+				body := w.Body.String()
+				if w.Code != http.StatusOK || strings.Contains(body, "<mark>") || strings.Contains(body, "<details>") {
+					t.Fatalf("%s preview: status=%d body=%q", query, w.Code, body)
+				}
+				if name != "README.md" && !strings.Contains(body, "<table>") {
+					t.Fatalf("table rendering was lost: %q", body)
+				}
+				if strings.Contains(query, "embed=1") && (!strings.Contains(body, "embed-wrap") || w.Header().Get("Content-Security-Policy") == "") {
+					t.Fatal("embed must return its CSP-protected wrapper even after warming the legacy cache")
+				}
+			}
+			if w := f.fetch(t, "/site/"+name+"?view=1&embed=1&raw=1"); w.Body.String() != files[name] {
+				t.Fatal("raw must take precedence over view and embed")
+			}
+		})
+	}
+	w := f.fetch(t, "/site/a%22%20%23%25.png?embed=1")
+	if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `src="/site/a%22%20%23%25.png?ref=main"`) || !strings.Contains(body, `alt="a&#34; #%.png"`) {
+		t.Fatalf("embed image must escape both URL and alt text: status=%d body=%q", w.Code, body)
+	}
+	f.fetch(t, "/site/page.html")
+	w = f.fetch(t, "/site/page.html?embed=1")
+	if w.Code != http.StatusOK || w.Body.String() != files["page.html"] || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatal("HTML embed must retain markup under a sandbox, even on a warm legacy cache")
 	}
 }
