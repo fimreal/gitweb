@@ -11,7 +11,7 @@
             <span class="embed-fname">{{ .Filename }}</span>
             <span class="embed-repo"><a href="/{{ .PathID }}">{{ .RepoName }}</a>{{ if .Ref }} · {{ .Ref }}{{ end }}</span>
         </div>
-        <div class="embed-body">{{ .Content | safehtml }}</div>
+        <div class="embed-body">{{ if .ImageURL }}<div class="image-container"><img src="{{ .ImageURL }}" alt="{{ .Filename }}"></div>{{ else }}{{ .Content | safehtml }}{{ end }}</div>
     </div>
 </body>
 </html>

@@ -303,6 +303,7 @@
 
 <script src="/static/js/toast.js"></script>
 <script src="/static/js/visibility.js"></script>
+<script src="/static/js/viewer-navigation.js"></script>
 <script nonce="{{ .Nonce }}">
 (function () {
     const pathID = '{{ .PathID }}';
@@ -316,9 +317,16 @@
     let outlineToc = null; // 当前文件的目录 DOM（挂到浮动面板，点击跳转复用原逻辑）
     let outlineControls = null; // 当前文件分页控件（按模式在阅读栏与面板底部间迁移）
     let currentPath = '';
+    const defaultRef = '{{ .DefaultRef }}' || '{{ .Ref }}';
+    const repoURL = new URL(gitURL);
+    const viewerRoot = '/' + pathID + '/';
+    let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
+    let selectedDirectory = null;
+    let treeReady;
+    let treeRequestID = 0;
+    let navigationID = 0;
     let fileLoadID = 0;
     let viewSourceMode = false; // 源码模式：true=当前 content-area 显示原始源码
-    let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
     let authResolve = null; // 凭据弹窗的 resolve
     let authFromButton = false; // 凭据弹窗由「凭据」按钮触发（提交后需手动重载文件树）
     let authFailed = false; // 上次凭据是否无效（用于弹窗显示错误提示）
@@ -781,13 +789,8 @@
 
     // switchRef 切换到任意 ref（分支/tag/commit）：改 currentRef、更新顶部分支名、重载文件树。
     function switchRef(ref) {
-        currentRef = ref;
-        contentCache.clear(); // 键虽带 ref，旧 ref 的条目此后永远命中不了，只是白占内存
-        const nameEl = document.getElementById('branch-name');
-        if (nameEl) nameEl.textContent = ref;
-        const content = document.getElementById('floating-tree-content');
-        if (content) content.innerHTML = '<div class="tree-loading">' + (currentLang === 'zh' ? '加载中...' : 'Loading...') + '</div>';
-        loadFileTree().then(autoOpenDefault);
+        if (!GitViewerNavigation.validRef(ref) || ref === currentRef) return;
+        navigateViewer({ path: '', ref }, { historyMode: 'push', autoDefault: true });
     }
 
     // ---------- 站点信息弹窗 ----------
@@ -968,7 +971,7 @@
             }
             // 用 raw=1 拿原始字节（否则 .md/.html 会下载渲染后的 HTML 片段）
             try {
-                const resp = await authFetch('/' + pathID + '/' + encodeURI(currentPath) + refQuery() + '&raw=1');
+                const resp = await authFetch(previewURL(currentPath) + '&raw=1');
                 if (!resp.ok) {
                     toast.error(httpErrorMsg(resp, '下载失败（' + resp.status + '）', 'Download failed (' + resp.status + ')'));
                     closeSettings();
@@ -994,7 +997,7 @@
                 return;
             }
             // 分享链接 = 独立渲染页面（?embed=1 走 standalone 模板，只渲染文件内容）
-            const url = location.origin + '/' + pathID + '/' + encodeURI(currentPath) + refQuery() + '&embed=1';
+            const url = location.origin + previewURL(currentPath) + '&embed=1';
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(url).then(() => {
                     toast.success(currentLang === 'zh' ? '已复制分享链接' : 'Share link copied');
@@ -1284,7 +1287,7 @@
             contentCache.clear();
             const content = document.getElementById('floating-tree-content');
             if (content) content.innerHTML = '<div class="tree-loading">' + (currentLang === 'zh' ? '加载中...' : 'Loading...') + '</div>';
-            loadFileTree().then(autoOpenDefault);
+            navigateViewer(readViewerURL(), { reloadTree: true });
             toast.success(currentLang === 'zh' ? '凭据已保存，正在重新加载' : 'Credentials saved, reloading');
         }
     });
@@ -1365,33 +1368,38 @@
     async function loadFileTree() {
         const content = document.getElementById('floating-tree-content');
         const zh = currentLang === 'zh';
+        const requestID = ++treeRequestID;
         try {
             const resp = await authFetch('/api/sites/' + pathID + '/tree' + refQuery());
+            if (requestID !== treeRequestID) return;
             if (!resp.ok) {
                 allFiles = [];
                 const msg = httpErrorMsg(resp, '加载文件树失败（' + resp.status + '）', 'Failed to load tree (' + resp.status + ')');
-                if (content) content.innerHTML = '<div class="tree-error">' + msg + '</div>';
+                if (content) content.innerHTML = '<div class="tree-error">' + escapeHtml(msg) + '</div>';
                 toast.error(msg);
                 return;
             }
             const data = await resp.json();
+            if (requestID !== treeRequestID) return;
             allFiles = data.files || [];
             renderFilteredTree();
+            return true;
         } catch (err) {
-            allFiles = []; // 清空旧分支文件列表，避免 autoOpenDefault 用过期列表发请求
+            if (requestID !== treeRequestID) return;
+            allFiles = [];
             const msg = zh ? '加载文件树失败: ' + err.message : 'Failed to load tree: ' + err.message;
-            if (content) content.innerHTML = '<div class="tree-error">' + msg + '</div>';
+            if (content) content.innerHTML = '<div class="tree-error">' + escapeHtml(msg) + '</div>';
             toast.error(msg);
         }
     }
 
     function buildTree(files) {
-        const root = { _files: [], _dirs: {} };
+        const root = { _files: [], _dirs: Object.create(null) };
         files.forEach(file => {
             const parts = file.path.split('/');
             let cur = root;
             for (let i = 0; i < parts.length - 1; i++) {
-                if (!cur._dirs[parts[i]]) cur._dirs[parts[i]] = { _files: [], _dirs: {} };
+                if (!cur._dirs[parts[i]]) cur._dirs[parts[i]] = { _files: [], _dirs: Object.create(null) };
                 cur = cur._dirs[parts[i]];
             }
             cur._files.push({ name: parts[parts.length - 1], path: file.path, size: file.size });
@@ -1415,12 +1423,13 @@
         file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>'
     };
 
-    function renderNode(node, level) {
+    function renderNode(node, level, prefix = '') {
         let html = '';
         Object.keys(node._dirs).sort().forEach(dir => {
-            html += '<div class="folder-item" data-level="' + level + '" style="padding-left:' + (level * 14 + 6) + 'px">'
+            const path = prefix + dir;
+            html += '<div class="folder-item" data-path="' + escapeHtml(path) + '" data-level="' + level + '" style="padding-left:' + (level * 14 + 6) + 'px">'
                 + ICON.chevron + '<span class="folder-icon">' + ICON.folder + '</span><span class="folder-name">' + escapeHtml(dir) + '</span></div>'
-                + '<div class="folder-children" style="display:none">' + renderNode(node._dirs[dir], level + 1) + '</div>';
+                + '<div class="folder-children" style="display:none">' + renderNode(node._dirs[dir], level + 1, path + '/') + '</div>';
         });
         node._files.sort((a, b) => a.name.localeCompare(b.name));
         node._files.forEach(file => {
@@ -1431,13 +1440,122 @@
         return html;
     }
 
+    function readViewerURL() {
+        return GitViewerNavigation.read(new URL(location.href), viewerRoot, defaultRef);
+    }
+
+    function updateViewerURL(target, mode) {
+        const next = GitViewerNavigation.pageURL(location.href, viewerRoot, target, defaultRef);
+        if (next.href === location.href) return;
+        if (mode === 'replace') history.replaceState(null, '', next.href);
+        else if (mode === 'push') history.pushState(null, '', next.href);
+    }
+
+    function syncTreeSelection(reveal = false) {
+        const selection = selectedDirectory ?? currentPath;
+        document.querySelectorAll('.file-item').forEach(row => {
+            row.classList.toggle('active', selectedDirectory === null && row.dataset.path === currentPath);
+        });
+        if (!reveal || !selection) return;
+        document.querySelectorAll('.folder-item').forEach(row => {
+            if (selection.startsWith(row.dataset.path + '/') || selectedDirectory === row.dataset.path) {
+                row.classList.add('open');
+                row.nextElementSibling.style.display = 'block';
+            }
+        });
+    }
+
+    function locateViewerAnchor() {
+        const area = document.getElementById('content-area');
+        const root = area.querySelector('.markdown-body');
+        if (!root) return;
+        const hash = location.hash;
+        if (!hash) { area.scrollTop = 0; return; }
+        const heading = GitViewerNavigation.findAnchor(root, hash);
+        if (heading) focusReadingTarget(area, heading);
+    }
+
+    // The only entry point that writes history. Startup may replace the root with
+    // its README; popstate only restores, and rendering never writes history.
+    async function navigateViewer(target, { historyMode, autoDefault = false, reloadTree = false } = {}) {
+        const id = ++navigationID;
+        const refChanged = currentRef !== target.ref;
+        const area = document.getElementById('content-area');
+        const resetView = (message, className = 'welcome') => {
+            ++fileLoadID;
+            currentPath = '';
+            selectedDirectory = null;
+            clearReadingChrome();
+            const state = document.createElement('div');
+            state.className = className;
+            state.textContent = message;
+            area.replaceChildren(state);
+        };
+        if (historyMode === 'push') updateViewerURL(target, 'push');
+        if (refChanged || reloadTree) {
+            currentRef = target.ref;
+            document.getElementById('branch-name').textContent = currentRef;
+            contentCache.clear();
+            allFiles = [];
+            resetView(currentLang === 'zh' ? '加载中...' : 'Loading...');
+            renderFilteredTree();
+            treeReady = loadFileTree();
+        }
+        if (!treeReady) treeReady = loadFileTree();
+        const treeLoaded = await treeReady;
+        if (id !== navigationID) return;
+
+        let path = target.path;
+        if (path === '' && autoDefault) {
+            path = autoOpenDefault();
+            if (path) updateViewerURL({ ...target, path }, 'replace');
+        }
+        const matchesFile = allFiles.some(file => file.path === path);
+        const directory = path?.replace(/\/$/, '');
+        if (path === '' || (path && !matchesFile && allFiles.some(file => file.path.startsWith(directory + '/')))) {
+            resetView(directory ? (currentLang === 'zh' ? '目录：' : 'Folder: ') + directory
+                : (currentLang === 'zh' ? '从文件树选择一个文件' : 'Select a file from the tree'));
+            selectedDirectory = directory;
+            syncTreeSelection(true);
+            return;
+        }
+        if (!path || path.endsWith('/') || (treeLoaded && !matchesFile)) {
+            resetView(currentLang === 'zh' ? '找不到文件或目录' : 'File or folder not found', 'error');
+            syncTreeSelection();
+            return;
+        }
+        if (path === currentPath) { locateViewerAnchor(); return; }
+        selectedDirectory = null;
+        loadFile(path);
+        syncTreeSelection(true);
+    }
+
+    function attachMarkdownLinks(root, file) {
+        root.querySelectorAll('a[href]').forEach(link => {
+            const target = GitViewerNavigation.resolveLink(link.getAttribute('href'), {
+                file, ref: currentRef, repoURL, provider: '{{ .Provider }}', knownRefs: [currentRef]
+            });
+            if (!target) { link.removeAttribute('href'); return; }
+            if (target.external) {
+                link.href = target.external;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                return;
+            }
+            target.explicit = true;
+            link.href = GitViewerNavigation.pageURL(location.href, viewerRoot, target, defaultRef).href;
+            link.addEventListener('click', event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                navigateViewer(target, { historyMode: 'push' });
+            });
+        });
+    }
+
     function attachTreeEvents() {
         document.querySelectorAll('.file-item').forEach(item => {
             item.addEventListener('click', () => {
-                const path = item.dataset.path;
-                loadFile(path);
-                document.querySelectorAll('.file-item').forEach(f => f.classList.remove('active'));
-                item.classList.add('active');
+                navigateViewer({ path: item.dataset.path, ref: currentRef }, { historyMode: 'push' });
             });
         });
         document.querySelectorAll('.folder-item').forEach(item => {
@@ -1498,6 +1616,7 @@
         const files = visibleFiles();
         if (treeQuery) renderSearchResults(files, treeQuery);
         else renderTree(files);
+        syncTreeSelection(true);
     }
 
     // ---------- 搜索框折叠 ----------
@@ -1655,7 +1774,7 @@
 
     // ---------- 文件加载 ----------
     function previewURL(path) {
-        return '/' + pathID + '/' + path.split('/').map(encodeURIComponent).join('/') + refQuery();
+        return viewerRoot + GitViewerNavigation.encodePath(path) + refQuery();
     }
     function isPageResponse(resp) {
         return resp.headers.get('X-Gitweb-Text-Page') === '1';
@@ -1678,7 +1797,7 @@
             if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed (' + resp.status + ')');
-                area.innerHTML = '<div class="error">' + msg + '</div>';
+                area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
                 toast.error(msg);
                 return;
             }
@@ -1690,12 +1809,13 @@
         } catch (err) {
             if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed: ' + err.message;
-            area.innerHTML = '<div class="error">' + msg + '</div>';
+            area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
             toast.error(msg);
         }
     }
 
     async function loadFile(path) {
+        if (!path || path.endsWith('/')) return;
         const loadID = ++fileLoadID, url = previewURL(path);
         currentPath = path;
         clearReadingChrome();
@@ -1710,13 +1830,13 @@
         const lower = path.toLowerCase();
         try {
             // HTML：iframe sandbox 承载（不加 allow-scripts，防恶意脚本逃逸）
-            if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+            if (/\.(?:html?|xhtml)$/.test(lower)) {
                 renderHTMLInIframe(path, loadID);
                 return;
             }
             // 图片：直接 <img>
             if (/\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i.test(path)) {
-                area.innerHTML = '<div class="image-container"><img src="/' + pathID + '/' + encodeURI(path) + refQuery() + '" alt="' + escapeHtml(path) + '"></div>';
+                area.innerHTML = '<div class="image-container"><img src="/' + pathID + '/' + GitViewerNavigation.encodePath(path) + refQuery() + '" alt="' + escapeHtml(path) + '"></div>';
                 return;
             }
             // md/txt/代码：后端返回 HTML 片段，前端注入。长内容前端分页。
@@ -1730,8 +1850,12 @@
             if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')');
-                area.innerHTML = '<div class="error">' + msg + '</div>';
+                area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
                 toast.error(msg);
+                return;
+            }
+            if (!isPageResponse(resp) && !resp.headers.get('Content-Type')?.startsWith('text/html')) {
+                area.textContent = currentLang === 'zh' ? '此文件无法预览' : 'This file cannot be previewed';
                 return;
             }
             const html = await readWithProgress(resp);
@@ -1742,7 +1866,7 @@
         } catch (err) {
             if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed to load: ' + err.message;
-            area.innerHTML = '<div class="error">' + msg + '</div>';
+            area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
             toast.error(msg);
         }
     }
@@ -1760,7 +1884,7 @@
             if (loadID !== fileLoadID) return;
             if (!resp.ok) {
                 const msg = httpErrorMsg(resp, '加载失败（' + resp.status + '）', 'Failed to load (' + resp.status + ')');
-                area.innerHTML = '<div class="error">' + msg + '</div>';
+                area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
                 toast.error(msg);
                 return;
             }
@@ -1771,7 +1895,7 @@
         }).catch(err => {
             if (loadID !== fileLoadID) return;
             const msg = currentLang === 'zh' ? '加载失败: ' + err.message : 'Failed to load: ' + err.message;
-            area.innerHTML = '<div class="error">' + msg + '</div>';
+            area.innerHTML = '<div class="error">' + escapeHtml(msg) + '</div>';
             toast.error(msg);
         });
     }
@@ -2055,10 +2179,12 @@
         if (!isSource) {
             area.innerHTML = '<div class="markdown-body">' + html + '</div>';
             const root = area.querySelector('.markdown-body');
+            attachMarkdownLinks(root, path);
             const entries = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(target => ({
                 target, label: target.textContent.trim(), depth: Number(target.tagName.slice(1)) - 1
             })).filter(entry => entry.label);
             setOutline(entries, entry => focusReadingTarget(area, entry.target));
+            locateViewerAnchor();
             return;
         }
         const reading = !rawMode && /\.(?:txt|text|log|rst|asciidoc|adoc)$/i.test(path);
@@ -2205,15 +2331,7 @@
     // ---------- 首屏：自动加载 README ----------
     function autoOpenDefault() {
         const candidates = ['README.md', 'readme.md', 'README.MD', 'index.html', 'README.txt', 'README'];
-        for (const c of candidates) {
-            if (allFiles.some(f => f.path === c)) {
-                loadFile(c);
-                // 高亮文件树
-                const target = document.querySelector('.file-item[data-path="' + c + '"]');
-                if (target) target.classList.add('active');
-                return;
-            }
-        }
+        return candidates.find(path => allFiles.some(file => file.path === path)) || '';
     }
 
     // ---------- 浮窗交互 ----------
@@ -3385,7 +3503,7 @@
     }
 
     // ---------- 工具 ----------
-    function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+    function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
     function formatSize(b) {
         if (b < 1024) return b + ' B';
         if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
@@ -3443,16 +3561,8 @@
         }
 
         function selectRef(ref) {
-            if (ref === currentRef) { close(); return; }
-            currentRef = ref;
-            contentCache.clear();
-            nameEl.textContent = ref;
             close();
-            // 重拉文件树；清空当前文件内容（旧分支的文件路径可能不存在）
-            const area = document.getElementById('content-area');
-            if (area) area.innerHTML = '<div class="welcome">' + (currentLang === 'zh' ? '切换到分支 ' : 'Switching to ') + escapeHtml(ref) + '...</div>';
-            loadFileTree().then(autoOpenDefault);
-            toast.info(currentLang === 'zh' ? '已切换到分支 ' + ref : 'Switched to ' + ref);
+            switchRef(ref);
         }
 
         function openMenu() {
@@ -3482,7 +3592,9 @@
         initAutoHideHeader();
         initBranchSwitcher();
         restoreAuthFromLocal();
-        loadFileTree().then(autoOpenDefault);
+        const target = readViewerURL();
+        navigateViewer(target, { autoDefault: !target.explicit });
+        window.addEventListener('popstate', () => navigateViewer(readViewerURL()));
 
         const refreshBtn = document.getElementById('refresh-tree-btn');
         if (refreshBtn) {
@@ -3494,7 +3606,8 @@
                 contentCache.clear();
                 const content = document.getElementById('floating-tree-content');
                 if (content) content.innerHTML = '<div class="tree-loading">' + (currentLang === 'zh' ? '刷新中...' : 'Refreshing...') + '</div>';
-                loadFileTree().then(() => {
+                treeReady = loadFileTree();
+                treeReady.then(() => {
                     if (allFiles.length > 0) toast.success(currentLang === 'zh' ? '文件树已刷新' : 'Tree refreshed');
                 }).finally(() => {
                     // 动画结束移除 class（animationend 兜底 + 超时兜底）

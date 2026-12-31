@@ -106,6 +106,28 @@ func TestRenderMarkdown(t *testing.T) {
 	}
 }
 
+func TestRenderViewerMarkdownEscapesRawHTML(t *testing.T) {
+	r := New()
+	input := []byte("# Heading\n\n<script>alert(1)</script>\n\n[link](docs/a.md)")
+	out, err := r.RenderViewer("README.md", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "<script>") {
+		t.Fatalf("viewer markdown must escape raw HTML: %s", out)
+	}
+	if !strings.Contains(out, `href="docs/a.md"`) || !strings.Contains(out, "<h1") {
+		t.Fatalf("viewer markdown should preserve links and headings: %s", out)
+	}
+	trusted, err := r.Render("README.md", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(trusted, "<script>") {
+		t.Fatal("general renderer behavior unexpectedly changed")
+	}
+}
+
 func TestRenderHTMLPassthrough(t *testing.T) {
 	r := New()
 	in := "<!DOCTYPE html><p>hi</p>"

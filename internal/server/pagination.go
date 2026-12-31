@@ -89,7 +89,7 @@ func (s *Server) handleTextPage(c *gin.Context, site *registry.Site, ref, filepa
 		if preview == "source" {
 			c.Data(http.StatusOK, "text/plain; charset=utf-8", data)
 		} else {
-			html, err := s.renderer.Render(filepath, data)
+			html, err := s.renderer.RenderViewer(filepath, data)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "render failed"})
 				return
