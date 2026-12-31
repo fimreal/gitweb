@@ -45,7 +45,7 @@ func fetchGitHubTree(ctx context.Context, client *http.Client, b providerBase, g
 	_, gitHost, _ := probeHost(gitURL)
 
 	apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/git/trees/%s?recursive=1", owner, repo, ref))
-	resp, err := b.open(ctx, client, "github", apiURL, auth)
+	resp, err := b.open(ctx, client, "github", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func fetchGitLabTree(ctx context.Context, client *http.Client, b providerBase, g
 	encodedProject := url.PathEscape(projectPath)
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/tree?ref=%s&recursive=true&per_page=1000",
 		scheme, host, encodedProject, url.QueryEscape(ref))
-	resp, err := b.open(ctx, client, "gitlab", apiURL, auth)
+	resp, err := b.open(ctx, client, "gitlab", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func fetchGiteaTree(ctx context.Context, client *http.Client, b providerBase, gi
 
 	apiURL := fmt.Sprintf("%s://%s/api/v1/repos/%s/%s/git/trees/%s?recursive=true",
 		scheme, host, owner, repo, ref)
-	resp, err := b.open(ctx, client, "gitea", apiURL, auth)
+	resp, err := b.open(ctx, client, "gitea", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func listGitHubBranches(ctx context.Context, client *http.Client, b providerBase
 	_, gitHost, _ := probeHost(gitURL)
 	// per_page=100 覆盖绝大多数仓库；分页暂不支持（YAGNI）。
 	apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/branches?per_page=100", owner, repo))
-	resp, err := b.open(ctx, client, "github", apiURL, auth)
+	resp, err := b.open(ctx, client, "github", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +213,7 @@ func listGitLabBranches(ctx context.Context, client *http.Client, b providerBase
 	}
 	project := url.PathEscape(projectPath)
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/branches?per_page=100", scheme, host, project)
-	resp, err := b.open(ctx, client, "gitlab", apiURL, auth)
+	resp, err := b.open(ctx, client, "gitlab", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +237,7 @@ func listGiteaBranches(ctx context.Context, client *http.Client, b providerBase,
 		return nil, err
 	}
 	apiURL := fmt.Sprintf("%s://%s/api/v1/repos/%s/%s/branches?limit=100", scheme, host, owner, repo)
-	resp, err := b.open(ctx, client, "gitea", apiURL, auth)
+	resp, err := b.open(ctx, client, "gitea", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}

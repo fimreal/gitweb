@@ -123,7 +123,7 @@ func searchGitHubRefs(ctx context.Context, client *http.Client, b providerBase, 
 	// 空关键字：只列分支（与旧行为一致），per_page 就是上限，少拉一页。
 	if query == "" {
 		apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/branches?per_page=%d", owner, repo, limit))
-		names, err := gitHubBranchNames(ctx, client, b, "github", apiURL, auth)
+		names, err := gitHubBranchNames(ctx, client, b, "github", gitURL, apiURL, auth)
 		if err != nil {
 			return nil, false, err
 		}
@@ -137,10 +137,10 @@ func searchGitHubRefs(ctx context.Context, client *http.Client, b providerBase, 
 
 	refs, truncated, err := runRefQueries(
 		func() ([]Ref, bool, error) {
-			return githubMatchingRefs(ctx, client, b, gitHost, owner, repo, auth, "heads", RefKindBranch, query, limit)
+			return githubMatchingRefs(ctx, client, b, gitURL, gitHost, owner, repo, auth, "heads", RefKindBranch, query, limit)
 		},
 		func() ([]Ref, bool, error) {
-			return githubMatchingRefs(ctx, client, b, gitHost, owner, repo, auth, "tags", RefKindTag, query, limit)
+			return githubMatchingRefs(ctx, client, b, gitURL, gitHost, owner, repo, auth, "tags", RefKindTag, query, limit)
 		},
 	)
 	if err != nil {
@@ -151,10 +151,10 @@ func searchGitHubRefs(ctx context.Context, client *http.Client, b providerBase, 
 }
 
 // githubMatchingRefs 用 GitHub 的前缀匹配接口取 heads 或 tags 下的 ref。
-func githubMatchingRefs(ctx context.Context, client *http.Client, b providerBase, gitHost, owner, repo string, auth *Auth, segment, typ, query string, limit int) ([]Ref, bool, error) {
+func githubMatchingRefs(ctx context.Context, client *http.Client, b providerBase, gitURL, gitHost, owner, repo string, auth *Auth, segment, typ, query string, limit int) ([]Ref, bool, error) {
 	apiURL := b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s/git/matching-refs/%s/%s?per_page=%d",
 		owner, repo, segment, url.PathEscape(query), limit))
-	resp, err := b.open(ctx, client, "github", apiURL, auth)
+	resp, err := b.open(ctx, client, "github", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, false, err
 	}
@@ -186,7 +186,7 @@ func searchGitLabRefs(ctx context.Context, client *http.Client, b providerBase, 
 
 	// 空关键字只给分支，省掉 tag 那次往返。
 	if query == "" {
-		refs, truncated, err := gitlabRefList(ctx, client, b, scheme, host, project, auth, "branches", RefKindBranch, "", limit)
+		refs, truncated, err := gitlabRefList(ctx, client, b, gitURL, scheme, host, project, auth, "branches", RefKindBranch, "", limit)
 		if err != nil {
 			return nil, false, err
 		}
@@ -196,10 +196,10 @@ func searchGitLabRefs(ctx context.Context, client *http.Client, b providerBase, 
 
 	refs, truncated, err := runRefQueries(
 		func() ([]Ref, bool, error) {
-			return gitlabRefList(ctx, client, b, scheme, host, project, auth, "branches", RefKindBranch, query, limit)
+			return gitlabRefList(ctx, client, b, gitURL, scheme, host, project, auth, "branches", RefKindBranch, query, limit)
 		},
 		func() ([]Ref, bool, error) {
-			return gitlabRefList(ctx, client, b, scheme, host, project, auth, "tags", RefKindTag, query, limit)
+			return gitlabRefList(ctx, client, b, gitURL, scheme, host, project, auth, "tags", RefKindTag, query, limit)
 		},
 	)
 	if err != nil {
@@ -210,14 +210,14 @@ func searchGitLabRefs(ctx context.Context, client *http.Client, b providerBase, 
 }
 
 // gitlabRefList 取 GitLab 的 branches 或 tags，search 参数在上游做关键字过滤。
-func gitlabRefList(ctx context.Context, client *http.Client, b providerBase, scheme, host, project string, auth *Auth, path, typ, query string, limit int) ([]Ref, bool, error) {
+func gitlabRefList(ctx context.Context, client *http.Client, b providerBase, gitURL, scheme, host, project string, auth *Auth, path, typ, query string, limit int) ([]Ref, bool, error) {
 	q := url.Values{}
 	q.Set("per_page", strconv.Itoa(limit))
 	if query != "" {
 		q.Set("search", query)
 	}
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/%s?%s", scheme, host, project, path, q.Encode())
-	resp, err := b.open(ctx, client, "gitlab", apiURL, auth)
+	resp, err := b.open(ctx, client, "gitlab", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, false, err
 	}
@@ -245,7 +245,7 @@ func searchGiteaRefs(ctx context.Context, client *http.Client, b providerBase, g
 
 	// 空关键字只给分支，与旧的下拉行为一致。
 	if query == "" {
-		refs, truncated, err := giteaBranchRefs(ctx, client, b, repoAPI, auth, "", limit)
+		refs, truncated, err := giteaBranchRefs(ctx, client, b, gitURL, repoAPI, auth, "", limit)
 		if err != nil {
 			return nil, false, err
 		}
@@ -256,10 +256,10 @@ func searchGiteaRefs(ctx context.Context, client *http.Client, b providerBase, g
 	// 分支与 tag 两路并发：分支一次请求，tag 要分页扫。
 	refs, truncated, err := runRefQueries(
 		func() ([]Ref, bool, error) {
-			return giteaBranchRefs(ctx, client, b, repoAPI, auth, query, limit)
+			return giteaBranchRefs(ctx, client, b, gitURL, repoAPI, auth, query, limit)
 		},
 		func() ([]Ref, bool, error) {
-			return giteaTagRefs(ctx, client, b, repoAPI, auth, query)
+			return giteaTagRefs(ctx, client, b, gitURL, repoAPI, auth, query)
 		},
 	)
 	if err != nil {
@@ -270,13 +270,13 @@ func searchGiteaRefs(ctx context.Context, client *http.Client, b providerBase, g
 }
 
 // giteaBranchRefs 走 branches 的 q 参数，上游直接过滤。
-func giteaBranchRefs(ctx context.Context, client *http.Client, b providerBase, repoAPI string, auth *Auth, query string, limit int) ([]Ref, bool, error) {
+func giteaBranchRefs(ctx context.Context, client *http.Client, b providerBase, gitURL, repoAPI string, auth *Auth, query string, limit int) ([]Ref, bool, error) {
 	q := url.Values{}
 	q.Set("limit", strconv.Itoa(limit))
 	if query != "" {
 		q.Set("q", query)
 	}
-	names, err := fetchGiteaNames(ctx, client, b, repoAPI+"/branches?"+q.Encode(), auth)
+	names, err := fetchGiteaNames(ctx, client, b, gitURL, repoAPI+"/branches?"+q.Encode(), auth)
 	if err != nil {
 		return nil, false, err
 	}
@@ -288,7 +288,7 @@ func giteaBranchRefs(ctx context.Context, client *http.Client, b providerBase, r
 }
 
 // giteaTagRefs 扫有限几页 tag 后在服务端按关键字过滤（上游 tags 接口不认 q）。
-func giteaTagRefs(ctx context.Context, client *http.Client, b providerBase, repoAPI string, auth *Auth, query string) ([]Ref, bool, error) {
+func giteaTagRefs(ctx context.Context, client *http.Client, b providerBase, gitURL, repoAPI string, auth *Auth, query string) ([]Ref, bool, error) {
 	needle := strings.ToLower(query)
 	var refs []Ref
 	truncated := false
@@ -296,7 +296,7 @@ func giteaTagRefs(ctx context.Context, client *http.Client, b providerBase, repo
 		pq := url.Values{}
 		pq.Set("limit", strconv.Itoa(giteaTagScanPageSize))
 		pq.Set("page", strconv.Itoa(page))
-		names, err := fetchGiteaNames(ctx, client, b, repoAPI+"/tags?"+pq.Encode(), auth)
+		names, err := fetchGiteaNames(ctx, client, b, gitURL, repoAPI+"/tags?"+pq.Encode(), auth)
 		if err != nil {
 			return nil, false, err
 		}
@@ -316,8 +316,8 @@ func giteaTagRefs(ctx context.Context, client *http.Client, b providerBase, repo
 }
 
 // fetchGiteaNames 取 Gitea 的 branches/tags 名称列表（两接口的返回结构一致）。
-func fetchGiteaNames(ctx context.Context, client *http.Client, b providerBase, apiURL string, auth *Auth) ([]string, error) {
-	resp, err := b.open(ctx, client, "gitea", apiURL, auth)
+func fetchGiteaNames(ctx context.Context, client *http.Client, b providerBase, gitURL, apiURL string, auth *Auth) ([]string, error) {
+	resp, err := b.open(ctx, client, "gitea", gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -337,8 +337,8 @@ func fetchGiteaNames(ctx context.Context, client *http.Client, b providerBase, a
 }
 
 // gitHubBranchNames 拉取 GitHub 分支名列表（分页首屏即 limit）。
-func gitHubBranchNames(ctx context.Context, client *http.Client, b providerBase, providerName, apiURL string, auth *Auth) ([]string, error) {
-	resp, err := b.open(ctx, client, providerName, apiURL, auth)
+func gitHubBranchNames(ctx context.Context, client *http.Client, b providerBase, providerName, gitURL, apiURL string, auth *Auth) ([]string, error) {
+	resp, err := b.open(ctx, client, providerName, gitURL, apiURL, auth)
 	if err != nil {
 		return nil, err
 	}

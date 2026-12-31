@@ -208,7 +208,9 @@ func (b providerBase) do(ctx context.Context, client *http.Client, providerName,
 
 // open 发请求并完成状态码判定，把**尚未读取**的响应体交给调用方：缓冲版在它上面调
 // readBody，流式版直接把 Body 接走边收边转发。非 200 时 open 已负责 Close。
-func (b providerBase) open(ctx context.Context, client *http.Client, providerName, rawURL string, auth *Auth) (*http.Response, error) {
+// 匿名请求遇到上游 404 时，通过仓库元数据端点区分「公开仓库的分支/文件不存在」与
+// 「私有仓库需要鉴权」，避免把公开仓库错配分支误报成 401。
+func (b providerBase) open(ctx context.Context, client *http.Client, providerName, gitURL, rawURL string, auth *Auth) (*http.Response, error) {
 	resp, err := b.do(ctx, client, providerName, rawURL, auth)
 	if err != nil {
 		return nil, err
@@ -218,10 +220,94 @@ func (b providerBase) open(ctx context.Context, client *http.Client, providerNam
 		return nil, fmt.Errorf("%w: %s redirected to a login page", ErrAuthRequired, providerName)
 	}
 	if err := mapStatus(resp, providerName, auth); err != nil {
+		statusCode := resp.StatusCode
 		resp.Body.Close()
+		if statusCode == http.StatusNotFound && !hasAuth(auth) && gitURL != "" {
+			return nil, b.disambiguateAnonymousNotFound(ctx, client, providerName, gitURL)
+		}
 		return nil, err
 	}
 	return resp, nil
+}
+
+// repoMetadataURL 构造各平台用于匿名探测仓库是否公开的元数据端点 URL：
+//   - GitHub / GHE: <apiBase>/repos/{owner}/{repo}
+//   - GitLab:       <scheme>://<host>/api/v4/projects/{project}
+//   - Gitea:        <scheme>://<host>/api/v1/repos/{owner}/{repo}
+func (b providerBase) repoMetadataURL(providerName, gitURL string) (string, error) {
+	switch providerName {
+	case "github":
+		owner, repo, err := parseGitHubURL(gitURL)
+		if err != nil {
+			return "", err
+		}
+		_, gitHost, _ := probeHost(gitURL)
+		return b.githubAPI(gitHost, fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))), nil
+	case "gitlab":
+		scheme, host, projectPath, err := parseGitLabURL(gitURL)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s://%s/api/v4/projects/%s", scheme, host, url.PathEscape(projectPath)), nil
+	case "gitea":
+		scheme, host, owner, repo, err := parseGiteaURL(gitURL)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s://%s/api/v1/repos/%s/%s", scheme, host, url.PathEscape(owner), url.PathEscape(repo)), nil
+	default:
+		return "", fmt.Errorf("unsupported provider type: %s", providerName)
+	}
+}
+
+// disambiguateAnonymousNotFound 在匿名请求收到上游 404 时，探测仓库元数据端点以区分
+// 「公开仓库的分支/文件不存在」与「私有仓库需要鉴权」：
+//   - 仓库元数据匿名返回 200（且非登录重定向/HTML 页）→ 仓库公开，返回 ErrNotFound；
+//   - 仓库元数据返回 403 限流或 429 → 返回 ErrRateLimited；
+//   - 其余情况（401/403/404/登录重定向/探测失败）→ 保守维持 ErrAuthRequired，
+//     保留私有仓库不泄露存在性的安全契约。
+func (b providerBase) disambiguateAnonymousNotFound(ctx context.Context, client *http.Client, providerName, gitURL string) error {
+	fallback := fmt.Errorf("%w: %s returned HTTP 404 to an anonymous request", ErrAuthRequired, providerName)
+	metaURL, err := b.repoMetadataURL(providerName, gitURL)
+	if err != nil {
+		return fallback
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
+	// 元数据端点是 JSON API，不继承流式路径的 Accept-Encoding: identity。
+	pb := b
+	pb.identity = false
+	resp, err := pb.do(probeCtx, client, providerName, metaURL, nil)
+	if err != nil {
+		return fallback
+	}
+	defer func() {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+	}()
+
+	if isLoginRedirect(resp, metaURL) {
+		return fallback
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// 反代或网关未跳转直接回 200 HTML（登录页/拦截页）不能当作公开 API 响应。
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+			return fallback
+		}
+		return fmt.Errorf("%w: %s repository is public but requested resource returned HTTP 404", ErrNotFound, providerName)
+	case http.StatusForbidden:
+		if strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" || resp.Header.Get("Retry-After") != "" {
+			return fmt.Errorf("%w: %s returned HTTP 403 (rate limit)", ErrRateLimited, providerName)
+		}
+		return fallback
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %s returned HTTP 429", ErrRateLimited, providerName)
+	default:
+		return fallback
+	}
 }
 
 type Auth struct {
@@ -529,7 +615,7 @@ func (p *GitHubProvider) openFetch(ctx context.Context, gitURL, ref, filepath st
 	// 仓库所在 host 等于配置的 GHE 实例时走 <base>/{owner}/{repo}/raw/{ref}/{path}，
 	// 否则走公网 raw.githubusercontent.com（始终 https，与仓库 host 的 scheme 无关）。
 	rawURL := p.providerBase.githubRaw(gitHost, owner, repo, ref, filepath)
-	return p.providerBase.open(ctx, p.client, "github", rawURL, auth)
+	return p.providerBase.open(ctx, p.client, "github", gitURL, rawURL, auth)
 }
 
 func parseGitHubURL(gitURL string) (owner, repo string, err error) {
@@ -609,7 +695,7 @@ func (p *GitLabProvider) openFetch(ctx context.Context, gitURL, ref, filepath st
 	encodedProject := url.PathEscape(projectPath)
 	apiURL := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/files/%s/raw?ref=%s",
 		scheme, host, encodedProject, encodedPath, url.QueryEscape(ref))
-	return p.providerBase.open(ctx, p.client, "gitlab", apiURL, auth)
+	return p.providerBase.open(ctx, p.client, "gitlab", gitURL, apiURL, auth)
 }
 
 func parseGitLabURL(gitURL string) (scheme, host, projectPath string, err error) {
@@ -721,11 +807,11 @@ func (p *GiteaProvider) openFetch(ctx context.Context, gitURL, ref, filepath str
 		}
 	}
 
-	// 三种形式都 404：沿用全局语义 —— 无凭据视为需要鉴权（私有仓库不泄露存在性），
-	// 携带凭据时先试 API raw（老版本 Gitea 的 /raw/{form}/ 与 API 语义可能不同），
-	// 仍失败才是真的 not-found（ref/文件不存在或凭据无权限）。
+	// 三种形式都 404：无凭据时先探测仓库是否公开，公开仓库返回 ErrNotFound，
+	// 私有/不可匿名访问仓库仍返回 ErrAuthRequired；携带凭据时先试 API raw
+	// （老版本 Gitea 的 /raw/{form}/ 与 API 语义可能不同），仍失败才是真的 not-found。
 	if !hasAuth(auth) {
-		return nil, ErrAuthRequired
+		return nil, p.providerBase.disambiguateAnonymousNotFound(ctx, p.client, "gitea", gitURL)
 	}
 	return p.openAPIRaw(ctx, scheme, host, owner, repo, ref, filepath, auth)
 }

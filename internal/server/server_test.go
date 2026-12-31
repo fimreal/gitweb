@@ -328,9 +328,10 @@ func TestSiteFileCacheIsolatedByCredential(t *testing.T) {
 		t.Fatalf("anonymous fetch leaked private content: %q", w.Body.String())
 	}
 	// 假上游对无凭据统一 404，Gitea provider 会按 branch/tag/commit 三种 ref 形式
-	// 各探测一次（QEST-74），故匿名这一次逻辑抓取共产生 3 次上游命中：1+3=4。
-	if got := atomic.LoadInt32(&upstreamHits); got != 4 {
-		t.Fatalf("upstream hits after anonymous fetch = %d, want 4 (anonymous request must not hit the credentialed cache entry)", got)
+	// 各探测一次（QEST-74），随后再探测一次仓库元数据端点确认是否公开（QEST-404），
+	// 故匿名这一次逻辑抓取共产生 4 次上游命中：1+3+1=5。
+	if got := atomic.LoadInt32(&upstreamHits); got != 5 {
+		t.Fatalf("upstream hits after anonymous fetch = %d, want 5 (anonymous request must not hit the credentialed cache entry)", got)
 	}
 }
 
