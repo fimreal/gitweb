@@ -321,13 +321,54 @@
     const repoURL = new URL(gitURL);
     const viewerRoot = '/' + pathID + '/';
 
-    // ---------- 本地 UI 状态（按 pathID 隔离，仅存界面偏好，不含凭据/私有数据） ----------
-    const VIEWER_UI_KEY = 'gitweb_viewer_ui:' + pathID;
+    // ---------- 本地 UI 状态（按站点 pathID + 仓库地址指纹隔离，仅存界面偏好，不含凭据） ----------
+    // 站点可在 12h 内改 git URL：同一 pathID 改绑到另一仓库后，偏好不串到新仓库。
+    function repoKeyFor(url) {
+        // FNV-1a 32 位：仅用于本地 key 区分，不承担安全用途。
+        let h = 0x811c9dc5;
+        const s = String(url || '');
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+    }
+    const VIEWER_REPO_KEY = repoKeyFor(gitURL);
+    const VIEWER_UI_KEY = 'gitweb_viewer_ui:' + pathID + ':' + VIEWER_REPO_KEY;
+    const LEGACY_EXPAND_KEY = 'gitweb_tree_start_expanded';
     const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{22,128}$/;
+
+    // 旧版全局键只迁移一次：复制到当前站点+仓库的新键后立即删除全局键，
+    // 避免「A 站点的展开偏好」影响首次打开的 B 站点。
+    function migrateLegacyStorage(newKey, legacyKey) {
+        try {
+            const legacy = localStorage.getItem(legacyKey);
+            if (legacy === null) return false;
+            if (localStorage.getItem(newKey) === null) localStorage.setItem(newKey, legacy);
+            localStorage.removeItem(legacyKey);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     function loadViewerUI() {
         const fallback = { tab: 'files', minimized: null };
         try {
-            const raw = JSON.parse(localStorage.getItem(VIEWER_UI_KEY) || 'null');
+            const rawStr = localStorage.getItem(VIEWER_UI_KEY);
+            if (rawStr === null) {
+                const legacy = localStorage.getItem(LEGACY_EXPAND_KEY);
+                if (legacy !== null) {
+                    localStorage.removeItem(LEGACY_EXPAND_KEY);
+                    if (legacy === '1') {
+                        const migrated = { tab: 'files', minimized: false };
+                        localStorage.setItem(VIEWER_UI_KEY, JSON.stringify(migrated));
+                        return migrated;
+                    }
+                }
+                return fallback;
+            }
+            const raw = JSON.parse(rawStr);
             if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
             return {
                 tab: raw.tab === 'toc' ? 'toc' : 'files',
@@ -2374,9 +2415,11 @@
 
     // ---------- 浮窗交互 ----------
     // 位置持久化：气泡、窗口各自的 left/top 存 localStorage。
-    const POS_KEY = 'gitweb_viewer_pos:' + pathID;
+    const POS_KEY = 'gitweb_viewer_pos:' + pathID + ':' + VIEWER_REPO_KEY;
+    const LEGACY_POS_KEY = 'gitweb_viewer_pos';
     function loadPos() {
         try {
+            migrateLegacyStorage(POS_KEY, LEGACY_POS_KEY);
             const p = JSON.parse(localStorage.getItem(POS_KEY));
             return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
         } catch (e) { return {}; }
@@ -3423,8 +3466,8 @@
         });
 
         // ---- 启动态：默认缩为迷你浮岛（便于展示正文），首次访问弹气泡引导 ----
-        // 用户一旦手动展开过，记住偏好，之后默认展开，不再被反复收起打扰。
-        const EXPAND_KEY = 'gitweb_tree_start_expanded';
+        // 展开/最小化偏好按站点+仓库存于 VIEWER_UI_KEY（loadViewerUI/saveViewerUI），
+        // 不再写全局展开键，避免 A 站点的偏好影响首次打开的 B 站点。
         const BUBBLE_SEEN_KEY = 'gitweb_dock_bubble_seen';
         const bubble = document.getElementById('dock-bubble');
         const bubbleClose = document.getElementById('dock-bubble-close');
@@ -3460,9 +3503,7 @@
         }
 
         const savedUIStart = loadViewerUI();
-        const legacyExpanded = (() => { try { return localStorage.getItem(EXPAND_KEY) === '1'; } catch (e) { return false; } })();
-        const startExpanded = savedUIStart.minimized === false
-            || (savedUIStart.minimized === null && legacyExpanded);
+        const startExpanded = savedUIStart.minimized === false;
         const bubbleSeen = (() => { try { return localStorage.getItem(BUBBLE_SEEN_KEY) === '1'; } catch (e) { return false; } })();
 
         win.classList.add('show');
@@ -3483,10 +3524,10 @@
             }
         }
 
-        // 任何展开动作都关掉气泡；首次展开同时记偏好，以后默认展开
+        // 任何展开动作都关掉气泡，并把「已展开」偏好记到当前站点+仓库
         function onExpand() {
             hideBubble(true);
-            try { localStorage.setItem(EXPAND_KEY, '1'); } catch (e) {}
+            saveViewerUI({ minimized: false });
         }
         minDock.addEventListener('click', onExpand);
         if (bubbleClose) {

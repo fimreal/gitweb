@@ -10,6 +10,10 @@
 
     function L(en, zh) { return currentLang === 'zh' ? zh : en; }
 
+    // 记录管理模块：凭据存取、UTF-8 字节限制与编辑弹层控制器（web/static/js/site-manage.js）。
+    const SM = window.GitwebSiteManage;
+    const SEARCH_MAX_BYTES = SM.SEARCH_MAX_BYTES;
+
     // =========================================================
     //  共享工具：HTML 转义 + 站点卡片渲染
     //  站点字段（git_url / ref）来自公开注册接口，写入 innerHTML 前必须转义。
@@ -24,94 +28,32 @@
             .replace(/'/g, '&#39;');
     }
 
-    // =========================================================
-    //  本地持久化：仅保存 UI 偏好与所有权凭据（按 origin 隔离）
-    //  - 所有权凭据只用于本浏览器的改删与 mine=1 请求，不写入 URL/共享字段；
-    //  - 所有读写都做类型/长度校验与 try/catch 兜底，坏值回落到默认行为。
-    // =========================================================
-    const OWNER_TOKENS_KEY = 'gitweb_owner_tokens';
-    const SITE_TOKENS_KEY = 'gitweb_owner_site_tokens';
-    const UI_PREFS_KEY = 'gitweb_index_ui';
-    const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{22,128}$/;
-    const OWNER_TOKENS_MAX = 20;
-    const SEARCH_MAX_LEN = 200;
-    const PAGE_MAX = 10000;
-
-    function loadOwnerTokens() {
-        try {
-            const raw = JSON.parse(localStorage.getItem(OWNER_TOKENS_KEY) || '[]');
-            if (!Array.isArray(raw)) return [];
-            return raw.slice(0, OWNER_TOKENS_MAX).filter(t => typeof t === 'string' && OWNER_TOKEN_RE.test(t));
-        } catch (_) {
-            return [];
-        }
-    }
-
-    function saveOwnerTokens(tokens) {
-        try {
-            localStorage.setItem(OWNER_TOKENS_KEY, JSON.stringify(tokens.slice(0, OWNER_TOKENS_MAX)));
-        } catch (_) { /* Storage unavailable: keep in-memory state only. */ }
-    }
-
+    function loadOwnerTokens() { return SM.loadOwnerTokens(null); }
+    function saveOwnerTokens(tokens) { return SM.saveOwnerTokens(null, tokens); }
     function rememberOwnerToken(token) {
-        if (typeof token !== 'string' || !OWNER_TOKEN_RE.test(token)) return;
-        const list = loadOwnerTokens().filter(t => t !== token);
-        list.unshift(token);
-        saveOwnerTokens(list);
+        const active = Object.keys(ownedSites)
+            .filter(pid => ownedSites[pid] && ownedSites[pid].editable)
+            .map(pid => ownedSites[pid].token);
+        return SM.rememberOwnerToken(null, token, active);
     }
-
-    function loadUIPrefs() {
-        const fallback = { overlayOpen: false, page: 0, q: '' };
-        try {
-            const raw = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || 'null');
-            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
-            const page = Number.isInteger(raw.page) && raw.page >= 0 && raw.page <= PAGE_MAX ? raw.page : 0;
-            const q = typeof raw.q === 'string' ? raw.q.slice(0, SEARCH_MAX_LEN) : '';
-            return { overlayOpen: raw.overlayOpen === true, page: page, q: q };
-        } catch (_) {
-            return fallback;
-        }
-    }
-
-    function saveUIPrefs(patch) {
-        const cur = loadUIPrefs();
-        const next = Object.assign(cur, patch);
-        const clean = {
-            overlayOpen: next.overlayOpen === true,
-            page: Number.isInteger(next.page) && next.page >= 0 && next.page <= PAGE_MAX ? next.page : 0,
-            q: typeof next.q === 'string' ? next.q.slice(0, SEARCH_MAX_LEN) : ''
-        };
-        try {
-            localStorage.setItem(UI_PREFS_KEY, JSON.stringify(clean));
-        } catch (_) { /* Storage unavailable: keep defaults. */ }
-    }
-
-    // pathid -> token 映射，供 viewer 页的可见性开关携带同一凭据（仅本浏览器可读）
-    function saveSiteTokens(map) {
-        const clean = {};
-        let count = 0;
-        Object.keys(map).forEach(pid => {
-            const t = map[pid];
-            if (count >= 100 || !OWNER_TOKEN_RE.test(t || '')) return;
-            clean[pid] = t;
-            count++;
-        });
-        try { localStorage.setItem(SITE_TOKENS_KEY, JSON.stringify(clean)); } catch (_) {}
-    }
+    function loadUIPrefs() { return SM.loadUIPrefs(null); }
+    function saveUIPrefs(patch) { return SM.saveUIPrefs(null, patch); }
 
     // 本浏览器的站点所有权与管理能力：pathid -> { token, git_url, ref, hidden, editable, deletable, expires_at }
     let ownedSites = {};
 
     async function loadOwnedSites() {
-        const tokens = loadOwnerTokens();
+        const tokens = SM.loadOwnerTokens(null);
         const next = {};
+        const orphans = [];
         for (const token of tokens) {
             try {
                 const resp = await fetch('/api/sites?mine=1', { headers: { 'X-Gitweb-Owner-Token': token } });
                 if (!resp.ok) continue;
                 const data = await resp.json();
-                (data.sites || []).forEach(s => {
-                    if (!s || typeof s.pathid !== 'string') return;
+                const sites = (data.sites || []).filter(s => s && typeof s.pathid === 'string');
+                if (sites.length === 0) orphans.push(token);
+                sites.forEach(s => {
                     next[s.pathid] = {
                         token: token,
                         git_url: s.git_url || '',
@@ -124,10 +66,12 @@
                 });
             } catch (_) { /* Ignore unreachable token; other tokens may still work. */ }
         }
+        // 只清理服务端确认名下已无任何站点的孤儿凭据；仍在窗口内的记录不会被丢弃。
+        if (orphans.length) SM.pruneOwnerTokens(null, orphans);
         ownedSites = next;
         const tokenMap = {};
         Object.keys(next).forEach(pid => { tokenMap[pid] = next[pid].token; });
-        saveSiteTokens(tokenMap);
+        SM.saveSiteTokens(null, tokenMap);
     }
 
     function ownedHiddenList(query) {
@@ -284,25 +228,14 @@
 
     // =========================================================
     //  编辑 / 删除（仅 12h 窗口内且归属匹配的站点）
+    //  编辑弹层由 GitwebSiteManage 控制器管理：焦点陷阱、Esc 只关最上层、关闭恢复焦点。
     // =========================================================
-    function ownerErrorText(status, data) {
-        const code = data && data.code;
-        if (code === 'owner_window_expired' || status === 410) {
-            return L('12h edit/delete window has expired', '已超过 12 小时可修改时间窗口');
-        }
-        if (code === 'owner_required' || code === 'owner_mismatch' || status === 403) {
-            return L('Only the creator can modify this site', '只有创建者可以修改该站点');
-        }
-        if (code === 'invalid_request' || status === 400) {
-            return (data && data.error) || L('Invalid input', '输入不合法');
-        }
-        return (data && data.error) || ('HTTP ' + status);
-    }
+    let siteDialog = null;
 
     function removeOwnedSite(pathid) {
         if (!ownedSites[pathid]) return;
         delete ownedSites[pathid];
-        const tokens = loadOwnerTokens();
+        const tokens = SM.loadOwnerTokens(null);
         const remaining = tokens.filter(t => {
             return Object.keys(ownedSites).some(pid => ownedSites[pid].token === t);
         });
@@ -315,70 +248,13 @@
         ownedSites[pathid].deletable = false;
     }
 
-    const editBackdrop = () => document.getElementById('site-edit-backdrop');
-
-    function openEditDialog(pathid) {
-        const own = ownedSites[pathid];
-        const backdrop = editBackdrop();
-        if (!own || !backdrop) return;
-        if (!own.editable) {
-            toast.error(L('12h edit/delete window has expired', '已超过 12 小时可修改时间窗口'));
-            loadSites();
-            return;
-        }
-        document.getElementById('site-edit-pathid').value = pathid;
-        document.getElementById('site-edit-giturl').value = own.git_url;
-        document.getElementById('site-edit-ref').value = own.ref;
-        document.getElementById('site-edit-public').checked = !own.hidden;
-        backdrop.hidden = false;
-        document.getElementById('site-edit-giturl').focus();
-    }
-
-    function closeEditDialog() {
-        const backdrop = editBackdrop();
-        if (backdrop) backdrop.hidden = true;
-    }
-
-    async function submitEditForm(e) {
-        e.preventDefault();
-        const pathid = document.getElementById('site-edit-pathid').value;
-        const own = ownedSites[pathid];
-        if (!own) { closeEditDialog(); return; }
-        const gitURL = document.getElementById('site-edit-giturl').value.trim();
-        const ref = document.getElementById('site-edit-ref').value.trim();
-        const hidden = !document.getElementById('site-edit-public').checked;
-        try {
-            const resp = await fetch('/api/sites/' + encodeURIComponent(pathid), {
-                method: 'PATCH',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Gitweb-Owner-Token': own.token
-                },
-                body: JSON.stringify({ git_url: gitURL, ref: ref, hidden: hidden })
-            });
-            let data = null;
-            try { data = await resp.json(); } catch (_) { data = null; }
-            if (!resp.ok) {
-                if (resp.status === 410) { markOwnedExpired(pathid); await loadOwnedSites(); }
-                toast.error(ownerErrorText(resp.status, data));
-                closeEditDialog();
-                loadSites();
-                refreshOverlay();
-                return;
-            }
-            closeEditDialog();
-            toast.success(L('Site updated', '已保存修改'));
-            await loadOwnedSites();
-            loadSites();
-            refreshOverlay();
-        } catch (err) {
-            toast.error(L('Network error', '网络错误') + ': ' + (err && err.message ? err.message : err));
-        }
-    }
-
     async function deleteOwnedSite(pathid) {
         const own = ownedSites[pathid];
         if (!own) return;
+        if (!own.deletable) {
+            toast.error(SM.ownerErrorMessage(410, { code: 'owner_window_expired' }, currentLang));
+            return;
+        }
         const ok = window.confirm(L('Delete site "' + pathid + '"? This cannot be undone.',
             '确定删除站点「' + pathid + '」吗？删除后不可恢复。'));
         if (!ok) return;
@@ -391,7 +267,7 @@
             try { data = await resp.json(); } catch (_) { data = null; }
             if (!resp.ok) {
                 if (resp.status === 410) { markOwnedExpired(pathid); await loadOwnedSites(); }
-                toast.error(ownerErrorText(resp.status, data));
+                toast.error(SM.ownerErrorMessage(resp.status, data, currentLang));
                 loadSites();
                 refreshOverlay();
                 return;
@@ -406,7 +282,51 @@
         }
     }
 
+    function focusManageTrigger(pathid) {
+        if (!pathid) return;
+        const escaped = (window.CSS && typeof window.CSS.escape === 'function')
+            ? window.CSS.escape(pathid) : pathid;
+        const btn = document.querySelector('[data-manage="edit"][data-pathid="' + escaped + '"]');
+        if (btn && typeof btn.focus === 'function') btn.focus();
+    }
+
     function initManageActions() {
+        const backdrop = document.getElementById('site-edit-backdrop');
+        if (!backdrop) return;
+        siteDialog = SM.createEditDialogController({
+            elements: {
+                backdrop: backdrop,
+                dialog: backdrop.querySelector('.site-edit-dialog'),
+                pathIDInput: document.getElementById('site-edit-pathid'),
+                gitUrlInput: document.getElementById('site-edit-giturl'),
+                refInput: document.getElementById('site-edit-ref'),
+                publicCheckbox: document.getElementById('site-edit-public'),
+                cancelBtn: document.getElementById('site-edit-cancel'),
+                submitBtn: document.querySelector('#site-edit-form button[type="submit"]')
+            },
+            getSite: function(pathid) {
+                const own = ownedSites[pathid];
+                return own ? Object.assign({ pathid: pathid }, own) : null;
+            },
+            getLang: () => currentLang,
+            fetch: (url, init) => fetch(url, init),
+            toast: toast,
+            getOwnerToken: entry => entry && entry.token,
+            activeElement: () => document.activeElement,
+            onSaved: async function(pathid, patch) {
+                if (ownedSites[pathid]) Object.assign(ownedSites[pathid], patch);
+                await loadOwnedSites();
+                await Promise.all([loadSites(), refreshOverlay()]);
+                // 保存后列表重渲染会替换触发按钮：把焦点交回同一站点的编辑入口。
+                focusManageTrigger(pathid);
+            },
+            onExpired: async function(pathid) {
+                markOwnedExpired(pathid);
+                await loadOwnedSites();
+                await Promise.all([loadSites(), refreshOverlay()]);
+            }
+        });
+
         document.addEventListener('click', (e) => {
             const btn = e.target.closest('[data-manage]');
             if (!btn) return;
@@ -414,20 +334,26 @@
             e.stopPropagation();
             const pathid = btn.getAttribute('data-pathid');
             if (!pathid) return;
-            if (btn.getAttribute('data-manage') === 'edit') openEditDialog(pathid);
-            else if (btn.getAttribute('data-manage') === 'delete') deleteOwnedSite(pathid);
+            if (btn.getAttribute('data-manage') === 'edit') {
+                const own = ownedSites[pathid];
+                if (!own) return;
+                siteDialog.open(Object.assign({ pathid: pathid }, own), btn);
+            } else if (btn.getAttribute('data-manage') === 'delete') {
+                deleteOwnedSite(pathid);
+            }
         });
+
         const form = document.getElementById('site-edit-form');
-        if (form) form.addEventListener('submit', submitEditForm);
+        if (form) form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            siteDialog.submit();
+        });
         const cancel = document.getElementById('site-edit-cancel');
-        if (cancel) cancel.addEventListener('click', closeEditDialog);
-        const backdrop = editBackdrop();
-        if (backdrop) {
-            backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeEditDialog(); });
-        }
+        if (cancel) cancel.addEventListener('click', () => siteDialog.cancel());
+        backdrop.addEventListener('click', (e) => { if (e.target === backdrop) siteDialog.cancel(); });
         document.addEventListener('keydown', (e) => {
-            const b = editBackdrop();
-            if (e.key === 'Escape' && b && !b.hidden) closeEditDialog();
+            if (!siteDialog || !siteDialog.isOpen()) return;
+            siteDialog.handleKeydown(e);
         });
     }
 
@@ -493,7 +419,7 @@
         if (!entryBtn || !overlay) return;
 
         const PER_PAGE = 5;
-        let page = 0, totalPages = 1, requestSeq = 0;
+        let page = 0, totalPages = 1, requestSeq = 0, searchRetry = false;
 
         function renderMineSection() {
             if (!mineEl) return;
@@ -535,9 +461,14 @@
             pagerEl.style.display = 'flex';
         }
 
+        function currentSearchQuery() {
+            return SM.truncateToUtf8Bytes((filterInp.value || '').trim(), SEARCH_MAX_BYTES);
+        }
+
         async function loadPage() {
             const seq = ++requestSeq;
-            const q = (filterInp.value || '').trim();
+            const q = currentSearchQuery();
+            if (q !== (filterInp.value || '').trim()) filterInp.value = q;
             const params = new URLSearchParams();
             params.set('limit', String(PER_PAGE));
             params.set('offset', String(page * PER_PAGE));
@@ -545,13 +476,26 @@
             let data;
             try {
                 const resp = await fetch('/api/sites?' + params.toString());
-                if (!resp.ok) return;
+                if (!resp.ok) {
+                    if (seq !== requestSeq) return;
+                    if (resp.status === 400 && q && !searchRetry) {
+                        searchRetry = true;
+                        toast.error(L('Search filter was rejected; cleared the invalid filter',
+                            '搜索条件不合法，已清理失效筛选'));
+                        filterInp.value = '';
+                        saveUIPrefs({ q: '', page: 0 });
+                        page = 0;
+                        return loadPage();
+                    }
+                    return;
+                }
                 data = await resp.json();
             } catch (e) {
                 console.error('sites overlay:', e);
                 return;
             }
             if (seq !== requestSeq) return;
+            searchRetry = false;
             const sites = data.sites || [];
             const total = typeof data.total === 'number' ? data.total : sites.length;
             const pages = Math.max(1, Math.ceil(total / PER_PAGE));
@@ -585,8 +529,11 @@
         prevBtn.addEventListener('click', function(){ if(page>0){page--;loadPage();} });
         nextBtn.addEventListener('click', function(){ if(page<totalPages-1){page++;loadPage();} });
         filterInp.addEventListener('input', function(){
+            searchRetry = false;
+            const clamped = SM.truncateToUtf8Bytes(filterInp.value || '', SEARCH_MAX_BYTES);
+            if (clamped !== filterInp.value) filterInp.value = clamped;
             page = 0;
-            saveUIPrefs({ page: 0, q: (filterInp.value || '').slice(0, SEARCH_MAX_LEN) });
+            saveUIPrefs({ page: 0, q: clamped });
             loadPage();
         });
         if (pagerInput) {
@@ -617,7 +564,7 @@
         function close() {
             overlay.style.display = 'none';
             entryBtn.setAttribute('aria-expanded', 'false');
-            saveUIPrefs({ overlayOpen: false, page: page, q: (filterInp.value || '').trim() });
+            saveUIPrefs({ overlayOpen: false, page: page, q: currentSearchQuery() });
         }
 
         async function restore() {
@@ -631,22 +578,26 @@
         }
 
         function refresh() {
-            if (overlay.style.display === 'none') return;
-            loadPage();
+            if (overlay.style.display === 'none') return Promise.resolve();
+            return loadPage();
         }
 
         entryBtn.addEventListener('click', open);
         backdrop.addEventListener('click', close);
         closeBtn.addEventListener('click', close);
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && overlay.style.display !== 'none') close();
+            // Escape 只关闭最上层：编辑弹层打开时由弹层控制器处理，不关闭浮层。
+            if (e.key !== 'Escape') return;
+            if (siteDialog && siteDialog.isOpen()) return;
+            if (overlay.style.display !== 'none') close();
         });
 
         overlayApi = { open: open, close: close, refresh: refresh, restore: restore };
     })();
 
     function refreshOverlay() {
-        if (overlayApi && typeof overlayApi.refresh === 'function') overlayApi.refresh();
+        if (overlayApi && typeof overlayApi.refresh === 'function') return overlayApi.refresh();
+        return Promise.resolve();
     }
 
     // =========================================================

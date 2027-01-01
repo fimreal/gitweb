@@ -49,7 +49,7 @@ func TestPageResourceManifest(t *testing.T) {
 	}{
 		{
 			name: "index", path: "/", status: http.StatusOK,
-			contains: []string{"/static/css/style.css", "/static/css/toast.css", "/static/js/toast.js", "/static/js/app.js", "/static/js/theme.js"},
+			contains: []string{"/static/css/style.css", "/static/css/toast.css", "/static/js/toast.js", "/static/js/site-manage.js", "/static/js/app.js", "/static/js/theme.js"},
 			absent:   []string{"/static/css/viewer.css"},
 		},
 		{

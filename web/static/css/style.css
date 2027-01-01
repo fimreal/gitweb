@@ -754,7 +754,8 @@ pre {
 .site-edit-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 200;
+    /* 必须高于站点列表浮层（.sites-overlay z-index: 500），否则从浮层点编辑会被卡片截获 */
+    z-index: 1000;
     display: flex;
     align-items: center;
     justify-content: center;
