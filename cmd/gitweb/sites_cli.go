@@ -98,7 +98,7 @@ func runSiteCommand(name string, args []string, stdout, stderr io.Writer, getenv
 		*tokenFile = getenv("GITWEB_OWNER_TOKEN_FILE")
 	}
 	if *tokenFile != "" {
-		info, err := os.Stat(*tokenFile)
+		info, err := os.Lstat(*tokenFile)
 		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 			fmt.Fprintln(stderr, "gitweb: owner token file must be a private regular file (permissions 0600 or stricter)")
 			return 2
