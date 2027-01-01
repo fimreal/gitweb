@@ -56,7 +56,7 @@ func TestOwnerHashSurvivesRestartAndUpdateKeepsWindowBaseline(t *testing.T) {
 	}
 
 	ref := "dev"
-	updated, err := restarted.Update("r", SitePatch{Ref: &ref})
+	updated, err := restarted.UpdateOwned("r", hash, SitePatch{Ref: &ref})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}

@@ -2,6 +2,7 @@ package registry
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -20,10 +21,13 @@ const DefaultMaxSites = 500
 const OwnerWindow = 12 * time.Hour
 
 var (
-	ErrDuplicatePathID  = errors.New("pathid already exists")
-	ErrNotFound         = errors.New("site not found")
-	ErrSiteLimitReached = errors.New("site limit reached")
-	ErrPersistFailed    = errors.New("failed to persist state")
+	ErrDuplicatePathID    = errors.New("pathid already exists")
+	ErrNotFound           = errors.New("site not found")
+	ErrSiteLimitReached   = errors.New("site limit reached")
+	ErrPersistFailed      = errors.New("failed to persist state")
+	ErrOwnerRequired      = errors.New("owner token required")
+	ErrOwnerMismatch      = errors.New("owner token does not match")
+	ErrOwnerWindowExpired = errors.New("owner edit window expired")
 )
 
 type Auth struct {
@@ -58,13 +62,47 @@ type Registry struct {
 	// authOverlay 是请求期凭据覆盖表（pathid → 凭据），由调用方从 config 的 sites[].auth 构建。
 	// 只在站点自身没带凭据时生效，且永不落盘：state 只存路由数据，重启后由启动流程重新灌入。
 	authOverlay map[string]*Auth
+	// now 可注入时钟（默认 time.Now），用于测试 12h 窗口边界。读写均受 r.mu 保护。
+	now func() time.Time
+	// testHookBeforeOwnerCheck 仅测试使用：在写锁内、归属/窗口核对前调用，用于构造并发时序。
+	testHookBeforeOwnerCheck func()
 }
 
 func New() *Registry {
 	return &Registry{
 		sites:    make(map[string]*Site),
 		maxSites: DefaultMaxSites,
+		now:      time.Now,
 	}
+}
+
+// SetClock 注入时钟（nil 恢复 time.Now）。测试用于固定 12h 窗口边界。
+func (r *Registry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	if now == nil {
+		now = time.Now
+	}
+	r.now = now
+	r.mu.Unlock()
+}
+
+// nowTime 返回当前时钟读数；调用方须持有 r.mu（读锁或写锁）。
+func (r *Registry) nowTime() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
+}
+
+// Now 返回当前时钟读数，供上层计算 expires_at/editable 时与窗口判定保持同一时钟。
+func (r *Registry) Now() time.Time {
+	r.mu.RLock()
+	fn := r.now
+	r.mu.RUnlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
 }
 
 // SetMaxSites 设置站点记录总数上限（含隐藏站点）。n<=0 时回落到默认 500。
@@ -269,7 +307,7 @@ func (r *Registry) RegisterOwned(gitURL, pathID, ref string, providerType string
 		Ref:       ref,
 		Provider:  providerType,
 		Auth:      cloneAuth(auth),
-		CreatedAt: time.Now(),
+		CreatedAt: r.nowTime(),
 		Hidden:    hidden,
 		OwnerHash: ownerHash,
 	}
@@ -507,9 +545,28 @@ type SitePatch struct {
 	Provider *string
 }
 
-// Update 修改站点的可改字段并落盘。仅当字段非 nil 时覆盖；落盘失败时回滚内存并返回错误。
-// 不修改 CreatedAt/OwnerHash，保证 12h 窗口与归属判定在修改后依然按首次创建时间计算。
-func (r *Registry) Update(pathID string, patch SitePatch) (*Site, error) {
+// checkOwnerLocked 在持有写锁时按当前记录核对归属哈希与 12h 窗口。
+// ownerHash 为空表示请求未携带凭据。调用方须持有 r.mu 写锁。
+func (r *Registry) checkOwnerLocked(site *Site, ownerHash string) error {
+	if r.testHookBeforeOwnerCheck != nil {
+		r.testHookBeforeOwnerCheck()
+	}
+	if ownerHash == "" {
+		return ErrOwnerRequired
+	}
+	if site.OwnerHash == "" || subtle.ConstantTimeCompare([]byte(ownerHash), []byte(site.OwnerHash)) != 1 {
+		return ErrOwnerMismatch
+	}
+	if r.nowTime().Sub(site.CreatedAt) > OwnerWindow {
+		return ErrOwnerWindowExpired
+	}
+	return nil
+}
+
+// UpdateOwned 在同一写锁内定位当前记录、核对归属哈希与 12h 截止时间，
+// 通过后修改可改字段并落盘。落盘失败时回滚内存并返回错误。
+// 不修改 CreatedAt/OwnerHash，保证窗口与归属在修改后仍以首次创建记录为准。
+func (r *Registry) UpdateOwned(pathID, ownerHash string, patch SitePatch) (*Site, error) {
 	if patch.Ref != nil && !IsValidRef(*patch.Ref) {
 		return nil, errors.New("invalid ref: must be 1-200 chars of [a-zA-Z0-9._/-], no \"..\", no leading/trailing \"/\" or \".\" in each segment, no trailing \".lock\"")
 	}
@@ -522,6 +579,9 @@ func (r *Registry) Update(pathID string, patch SitePatch) (*Site, error) {
 	site, ok := r.sites[pathID]
 	if !ok {
 		return nil, ErrNotFound
+	}
+	if err := r.checkOwnerLocked(site, ownerHash); err != nil {
+		return nil, err
 	}
 	prev := *site
 	if patch.GitURL != nil {
@@ -546,6 +606,65 @@ func (r *Registry) Update(pathID string, patch SitePatch) (*Site, error) {
 		r.viewsDirty = false
 	}
 	return clonePublicSite(site), nil
+}
+
+// SetHiddenOwned 在同一写锁内核对归属与 12h 窗口后切换站点公开/隐藏状态。
+// 窗口判定、归属核对、修改与落盘原子完成，避免校验旧快照后写入新记录。
+func (r *Registry) SetHiddenOwned(pathID, ownerHash string, hidden bool) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	site, ok := r.sites[pathID]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := r.checkOwnerLocked(site, ownerHash); err != nil {
+		return err
+	}
+	prev := site.Hidden
+	site.Hidden = hidden
+
+	if r.store != nil {
+		if err := r.store.Save(r.snapshot()); err != nil {
+			site.Hidden = prev
+			log.Printf("registry: failed to persist state: %v", err)
+			return fmt.Errorf("%w: %w", ErrPersistFailed, err)
+		}
+		r.viewsDirty = false
+	}
+	return nil
+}
+
+// RemoveOwned 在同一写锁内核对归属与 12h 窗口后删除站点并落盘。
+func (r *Registry) RemoveOwned(pathID, ownerHash string) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	site, ok := r.sites[pathID]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := r.checkOwnerLocked(site, ownerHash); err != nil {
+		return err
+	}
+	prev := *site
+	delete(r.sites, pathID)
+
+	if r.store != nil {
+		if err := r.store.Save(r.snapshot()); err != nil {
+			r.sites[pathID] = &prev
+			log.Printf("registry: failed to persist state: %v", err)
+			return fmt.Errorf("%w: %w", ErrPersistFailed, err)
+		}
+		r.viewsDirty = false
+	}
+	return nil
 }
 
 func generatePathID() string {

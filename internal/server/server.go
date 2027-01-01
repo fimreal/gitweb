@@ -384,50 +384,60 @@ func ownerExpiresAt(site *registry.Site) time.Time {
 	return site.CreatedAt.Add(registry.OwnerWindow)
 }
 
-// ownerEditable 报告站点在 now 时刻是否处于可改删窗口内。
-func ownerEditable(site *registry.Site, now time.Time) bool {
+// ownerEditableAt 报告站点在 now 时刻是否处于可改删窗口内。
+func ownerEditableAt(site *registry.Site, now time.Time) bool {
 	return now.Sub(site.CreatedAt) <= registry.OwnerWindow
 }
 
-// requireSiteOwner 校验请求方对站点的归属与 12h 时间窗。
-// 未通过时已写回 403（无归属/凭据错误）或 410（超出 12h 窗口）响应，返回 false。
-// 401（登录层）之外不改动原有错误响应结构；带 unchanged 便于前端确定回滚。
-func (s *Server) requireSiteOwner(c *gin.Context, site *registry.Site) bool {
+// ownerHashFromHeader 读取请求头中的所有权凭据明文并返回其哈希；未携带时返回 ""。
+// 明文只用于本次哈希比较，不落盘、不写日志。
+func ownerHashFromHeader(c *gin.Context) string {
 	token := strings.TrimSpace(c.GetHeader(ownerTokenHeader))
 	if token == "" {
+		return ""
+	}
+	return hashOwnerToken(token)
+}
+
+// writeOwnerErrorResponse 把 registry 的归属/窗口/持久化错误映射为稳定的 HTTP 响应。
+// 返回 true 表示已写出响应（调用方直接 return）。写操作由 registry 在同一写锁内
+// 重新核对当前记录的归属与窗口，这里只负责响应映射。
+func (s *Server) writeOwnerErrorResponse(c *gin.Context, pathID string, err error) bool {
+	switch {
+	case errors.Is(err, registry.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{
+			"error":     "site not found",
+			"code":      "site_not_found",
+			"unchanged": true,
+		})
+		return true
+	case errors.Is(err, registry.ErrOwnerRequired):
 		c.JSON(http.StatusForbidden, gin.H{
 			"error":     "owner token required: site can only be modified by its creator",
 			"code":      "owner_required",
 			"unchanged": true,
 		})
-		return false
-	}
-	if site.OwnerHash == "" {
-		c.JSON(http.StatusForbidden, gin.H{
-			"error":     "site has no owner: only sites created from the home page form can be modified",
-			"code":      "owner_mismatch",
-			"unchanged": true,
-		})
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(hashOwnerToken(token)), []byte(site.OwnerHash)) != 1 {
+		return true
+	case errors.Is(err, registry.ErrOwnerMismatch):
 		c.JSON(http.StatusForbidden, gin.H{
 			"error":     "owner token does not match this site",
 			"code":      "owner_mismatch",
 			"unchanged": true,
 		})
-		return false
+		return true
+	case errors.Is(err, registry.ErrOwnerWindowExpired):
+		resp := gin.H{
+			"error":     "site can no longer be modified: 12h window expired",
+			"code":      "owner_window_expired",
+			"unchanged": true,
+		}
+		if site, getErr := s.registry.Get(pathID); getErr == nil {
+			resp["expires_at"] = ownerExpiresAt(site).Format(time.RFC3339Nano)
+		}
+		c.JSON(http.StatusGone, resp)
+		return true
 	}
-	if !ownerEditable(site, time.Now()) {
-		c.JSON(http.StatusGone, gin.H{
-			"error":      "site can no longer be modified: 12h window expired",
-			"code":       "owner_window_expired",
-			"unchanged":  true,
-			"expires_at": ownerExpiresAt(site).Format(time.RFC3339),
-		})
-		return false
-	}
-	return true
+	return false
 }
 
 func (s *Server) handleRegisterSite(c *gin.Context) {
@@ -559,11 +569,11 @@ func (s *Server) handleListMySites(c *gin.Context) {
 		})
 		return
 	}
-	now := time.Now()
+	now := s.registry.Now()
 	sites := s.registry.ListByOwnerHash(hashOwnerToken(token))
 	result := make([]gin.H, len(sites))
 	for i, site := range sites {
-		editable := ownerEditable(site, now)
+		editable := ownerEditableAt(site, now)
 		result[i] = gin.H{
 			"pathid":     site.PathID,
 			"git_url":    site.GitURL,
@@ -601,20 +611,11 @@ func sitesQueryInt(raw string, fallback, minValue, maxValue int) (int, error) {
 
 func (s *Server) handleDeleteSite(c *gin.Context) {
 	pathID := c.Param("pathid")
-	site, err := s.registry.Get(pathID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
-		return
-	}
-	if !s.requireSiteOwner(c, site) {
-		return
-	}
-	if err := s.registry.Remove(pathID); err != nil {
-		if errors.Is(err, registry.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	if err := s.registry.RemoveOwned(pathID, ownerHashFromHeader(c)); err != nil {
+		if s.writeOwnerErrorResponse(c, pathID, err) {
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site state"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site state", "code": "persist_failed"})
 		return
 	}
 	s.cache.Invalidate(pathID + ":")
@@ -650,25 +651,8 @@ func (s *Server) handleSetHidden(c *gin.Context) {
 		})
 		return
 	}
-	site, getErr := s.registry.Get(pathID)
-	if getErr != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error":     "site not found",
-			"code":      "site_not_found",
-			"unchanged": true,
-		})
-		return
-	}
-	if !s.requireSiteOwner(c, site) {
-		return
-	}
-	if err := s.registry.SetHidden(pathID, *req.Hidden); err != nil {
-		if errors.Is(err, registry.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error":     "site not found",
-				"code":      "site_not_found",
-				"unchanged": true,
-			})
+	if err := s.registry.SetHiddenOwned(pathID, ownerHashFromHeader(c), *req.Hidden); err != nil {
+		if s.writeOwnerErrorResponse(c, pathID, err) {
 			return
 		}
 		resp := gin.H{
@@ -686,8 +670,8 @@ func (s *Server) handleSetHidden(c *gin.Context) {
 }
 
 // handlePatchSite 处理 PATCH /api/sites/:pathid：在 12h 窗口内由创建者修改
-// git_url / ref / hidden 等可改字段（至少提供一个）。预置站点、他人站点、超窗站点
-// 分别在 requireSiteOwner 内被 403/410 拒绝。
+// git_url / ref / hidden 等可改字段（至少提供一个）。归属与窗口核对在 registry
+// 写锁内对当前记录完成；预置站点、他人站点、超窗站点分别返回 403/410。
 func (s *Server) handlePatchSite(c *gin.Context) {
 	pathID := c.Param("pathid")
 	var req struct {
@@ -701,14 +685,6 @@ func (s *Server) handlePatchSite(c *gin.Context) {
 	}
 	if req.GitURL == nil && req.Ref == nil && req.Hidden == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no updatable field provided: git_url, ref or hidden", "code": "invalid_request"})
-		return
-	}
-	site, err := s.registry.Get(pathID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
-		return
-	}
-	if !s.requireSiteOwner(c, site) {
 		return
 	}
 
@@ -741,14 +717,9 @@ func (s *Server) handlePatchSite(c *gin.Context) {
 		return
 	}
 
-	updated, err := s.registry.Update(pathID, patch)
+	updated, err := s.registry.UpdateOwned(pathID, ownerHashFromHeader(c), patch)
 	if err != nil {
-		if errors.Is(err, registry.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
-			return
-		}
-		if errors.Is(err, registry.ErrPersistFailed) {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site state", "code": "persist_failed"})
+		if s.writeOwnerErrorResponse(c, pathID, err) {
 			return
 		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "invalid_request"})

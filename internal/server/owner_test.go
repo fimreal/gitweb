@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -308,5 +309,89 @@ func TestOwnerWindowExpiredAfterRestart(t *testing.T) {
 	}
 	if _, ok := mine.Sites[0]["expires_at"].(string); !ok {
 		t.Fatalf("expired site missing expires_at")
+	}
+}
+
+// TestOwnerWindowFixedClockBoundary 用可注入时钟覆盖恰好 12h 及前后 1ns：
+// 恰好 12h 允许改删，12h+1ns 返回 410，mine=1 同步给出 editable/deletable=false。
+func TestOwnerWindowFixedClockBoundary(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	r, reg := ownerTestServer(t, "")
+	reg.SetClock(func() time.Time { return base })
+	token, pathID := registerOwnedForTest(t, r, "bound", false)
+
+	check := func(offset time.Duration, wantPatch int) {
+		t.Helper()
+		reg.SetClock(func() time.Time { return base.Add(offset) })
+		w := authReq(r, http.MethodPatch, "/api/sites/"+pathID, `{"ref":"dev"}`, token)
+		if w.Code != wantPatch {
+			t.Fatalf("at +%v PATCH status %d, want %d body %s", offset, w.Code, wantPatch, w.Body.String())
+		}
+		if wantPatch == http.StatusGone {
+			if w := authReq(r, http.MethodDelete, "/api/sites/"+pathID, "", token); w.Code != http.StatusGone {
+				t.Fatalf("at +%v DELETE status %d, want 410", offset, w.Code)
+			}
+			if w := authReq(r, http.MethodPatch, "/api/sites/"+pathID+"/hidden", `{"hidden":true}`, token); w.Code != http.StatusGone {
+				t.Fatalf("at +%v PATCH hidden status %d, want 410", offset, w.Code)
+			}
+		}
+	}
+
+	check(12*time.Hour-time.Nanosecond, http.StatusOK)
+	check(12*time.Hour, http.StatusOK)
+
+	// mine=1 在截止时间点仍为可管理，超过 1ns 后变为不可管理。
+	reg.SetClock(func() time.Time { return base.Add(12 * time.Hour) })
+	if w := authReq(r, http.MethodGet, "/api/sites?mine=1", "", token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"editable":true`) {
+		t.Fatalf("mine=1 at exactly 12h: status %d body %s", w.Code, w.Body.String())
+	}
+	check(12*time.Hour+time.Nanosecond, http.StatusGone)
+	if w := authReq(r, http.MethodGet, "/api/sites?mine=1", "", token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"editable":false`) {
+		t.Fatalf("mine=1 after 12h: status %d body %s", w.Code, w.Body.String())
+	}
+}
+
+// TestConcurrentOwnerHTTPWrites 并发混合合法/越权改删：不允许出现 5xx 或越权写入成功，
+// 删除后站点不再存在。
+func TestConcurrentOwnerHTTPWrites(t *testing.T) {
+	r, _ := ownerTestServer(t, "")
+	token, pathID := registerOwnedForTest(t, r, "race", false)
+	const workers = 12
+	var wg sync.WaitGroup
+	bad := make(chan string, workers*4)
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			if w := authReq(r, http.MethodPatch, "/api/sites/"+pathID, `{"ref":"ok"}`, token); w.Code != http.StatusOK && w.Code != http.StatusNotFound {
+				bad <- fmt.Sprintf("valid PATCH status %d", w.Code)
+			}
+			if w := authReq(r, http.MethodPatch, "/api/sites/"+pathID, `{"ref":"hack"}`, fmt.Sprintf("bad-token-%d", i)); w.Code != http.StatusForbidden && w.Code != http.StatusNotFound {
+				bad <- fmt.Sprintf("wrong owner PATCH status %d", w.Code)
+			}
+			if w := authReq(r, http.MethodPatch, "/api/sites/"+pathID+"/hidden", `{"hidden":false}`, token); w.Code != http.StatusOK && w.Code != http.StatusNotFound {
+				bad <- fmt.Sprintf("valid hidden PATCH status %d", w.Code)
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		time.Sleep(300 * time.Microsecond)
+		if w := authReq(r, http.MethodDelete, "/api/sites/"+pathID, "", token); w.Code != http.StatusOK && w.Code != http.StatusNotFound {
+			bad <- fmt.Sprintf("valid DELETE status %d", w.Code)
+		}
+	}()
+	close(start)
+	wg.Wait()
+	close(bad)
+	for msg := range bad {
+		t.Error(msg)
+	}
+	if w := authReq(r, http.MethodDelete, "/api/sites/"+pathID, "", token); w.Code != http.StatusNotFound {
+		t.Fatalf("site still exists after concurrent delete: DELETE status %d", w.Code)
 	}
 }
