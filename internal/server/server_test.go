@@ -292,7 +292,7 @@ func TestSiteFileCacheIsolatedByCredential(t *testing.T) {
 	// 放行 httptest 的环回地址，否则 SSRF 防护会在请求上游前就拒绝。
 	prov := provider.NewManager(5*time.Second, "", "", []string{"127.0.0.1"}, nil, 1<<20, 100, "")
 	r, reg := newTestServerWithProvider(t, prov, "")
-	if _, err := reg.Register(upstream.URL+"/owner/repo", "priv", "main", "gitea", nil, false); err != nil {
+	if _, err := reg.RegisterOwned(upstream.URL+"/owner/repo", "priv", "main", "gitea", nil, false, hashOwnerToken(testOwnerToken)); err != nil {
 		t.Fatalf("register site: %v", err)
 	}
 
@@ -415,7 +415,7 @@ func TestSiteCacheInvalidatedAcrossCredentialRefAndRawKeys(t *testing.T) {
 	c := cache.New(time.Minute, 64)
 	srv := New(reg, prov, c, render.New(), testBaseURL, "")
 	r := srv.SetupRoutes()
-	if _, err := reg.Register(upstream.URL+"/owner/repo", "priv", "main", "gitea", nil, false); err != nil {
+	if _, err := reg.RegisterOwned(upstream.URL+"/owner/repo", "priv", "main", "gitea", nil, false, hashOwnerToken(testOwnerToken)); err != nil {
 		t.Fatalf("register site: %v", err)
 	}
 
@@ -461,6 +461,7 @@ func TestSiteCacheInvalidatedAcrossCredentialRefAndRawKeys(t *testing.T) {
 		t.Fatalf("cache entries after second refill = %d, want 5", got)
 	}
 	req := httptest.NewRequest(http.MethodDelete, "/api/sites/priv", nil)
+	req.Header.Set("X-Gitweb-Owner-Token", testOwnerToken)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {

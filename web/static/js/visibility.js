@@ -54,6 +54,12 @@
         if (resp.status === 404 && data.code === 'site_not_found') {
             return true;
         }
+        if (resp.status === 403 && (data.code === 'owner_required' || data.code === 'owner_mismatch')) {
+            return true;
+        }
+        if (resp.status === 410 && data.code === 'owner_window_expired') {
+            return true;
+        }
         return false;
     }
 
@@ -83,6 +89,8 @@
         const getLang = opts.getLang;
         const toastApi = opts.toast;
         const fetchFn = opts.fetch;
+        // 所有权凭据仅随改删请求的请求头发送，不进入 URL、localStorage 共享字段或日志。
+        const getOwnerToken = typeof opts.getOwnerToken === 'function' ? opts.getOwnerToken : null;
 
         let hiddenSaving = false;
         let pendingHidden = null;
@@ -153,9 +161,12 @@
                     }
                     let resp;
                     try {
+                        const headers = { 'Content-Type': 'application/json' };
+                        const ownerToken = getOwnerToken ? getOwnerToken() : '';
+                        if (ownerToken) headers['X-Gitweb-Owner-Token'] = ownerToken;
                         resp = await fetchFn('/api/sites/' + siteInfo.pathID + '/hidden', {
                             method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers,
                             body: JSON.stringify({ hidden })
                         });
                     } catch (err) {

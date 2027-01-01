@@ -101,6 +101,9 @@ func (p *persistDirToggle) ReadDiskHidden(pathID string) (bool, error) {
 	return false, os.ErrNotExist
 }
 
+// testOwnerToken 是visibility 契约测试中 demo 站点的所有权凭据明文。
+const testOwnerToken = "test-owner-token-0123456789abcdefghijklmn"
+
 func newVisibilityTestServer(t *testing.T, stateFile string, password string) (*gin.Engine, *registry.Registry) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -113,8 +116,8 @@ func newVisibilityTestServer(t *testing.T, stateFile string, password string) (*
 			t.Fatalf("EnablePersistence: %v", err)
 		}
 	}
-	if _, err := reg.Register("https://github.com/example/demo.git", "demo", "main", "github", nil, true); err != nil {
-		t.Fatalf("Register: %v", err)
+	if _, err := reg.RegisterOwned("https://github.com/example/demo.git", "demo", "main", "github", nil, true, hashOwnerToken(testOwnerToken)); err != nil {
+		t.Fatalf("RegisterOwned: %v", err)
 	}
 	prov := provider.NewManager(5*time.Second, "", "", nil, nil, 1<<20, 100, "")
 	srv := New(reg, prov, cache.New(time.Minute, 16), render.New(), testBaseURL, password)
@@ -131,6 +134,7 @@ func TestSetHiddenAPIContract(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPatch, "/api/sites/demo/hidden", strings.NewReader(`{"hidden":false}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Gitweb-Owner-Token", testOwnerToken)
 		r.ServeHTTP(w, req)
 
 		if w.Code != http.StatusOK {
@@ -207,6 +211,7 @@ func TestSetHiddenAPIContract(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPatch, "/api/sites/demo/hidden", strings.NewReader(`{"hidden":false}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Gitweb-Owner-Token", testOwnerToken)
 		r.ServeHTTP(w, req)
 
 		if w.Code != http.StatusUnauthorized {
@@ -235,6 +240,7 @@ func TestSetHiddenAPIContract(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPatch, "/api/sites/demo/hidden", strings.NewReader(`{"hidden":false}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Gitweb-Owner-Token", testOwnerToken)
 		r.ServeHTTP(w, req)
 
 		if w.Code != http.StatusInternalServerError {
@@ -396,6 +402,7 @@ function makeHarness({ initialHidden = true, fetchImpl, lang = 'en' }) {
       error: (m) => toasts.error.push(m),
       success: (m) => toasts.success.push(m)
     },
+    getOwnerToken: () => process.env.OWNER_TOKEN,
     fetch: fetchImpl
   });
   controller.syncUI();
@@ -719,6 +726,7 @@ async function runQueuedHideAfterGatewayAnomaly(name, firstResponseFactory) {
 		"VIS_JS="+visJSPath,
 		"BASE_URL="+ts.URL,
 		"AUTH_BASE_URL="+authTS.URL,
+		"OWNER_TOKEN="+testOwnerToken,
 	)
 	var out bytes.Buffer
 	cmd.Stdout = &out

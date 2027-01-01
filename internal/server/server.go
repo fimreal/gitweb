@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,6 +133,7 @@ func (s *Server) SetupRoutes() *gin.Engine {
 		api.POST("/sites", s.handleRegisterSite)
 		api.GET("/sites", s.handleListSites)
 		api.DELETE("/sites/:pathid", s.handleDeleteSite)
+		api.PATCH("/sites/:pathid", s.handlePatchSite)
 		api.POST("/sites/:pathid/refresh", s.handleRefreshSite)
 		api.GET("/sites/:pathid/tree", s.handleGetTree)
 		api.GET("/sites/:pathid/branches", s.handleListBranches)
@@ -357,6 +360,76 @@ func (s *Server) handleHealth(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
+// ownerTokenHeader 是修改/删除/查询自己站点时携带所有权凭据的请求头。
+const ownerTokenHeader = "X-Gitweb-Owner-Token"
+
+// generateOwnerToken 生成 32 字节随机凭据（base64url，43 字符）。明文只出现在
+// POST /api/sites 的响应 JSON 里，服务端只落 SHA-256 哈希，不写日志。
+func generateOwnerToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// hashOwnerToken 返回所有权凭据的 SHA-256 十六进制哈希。
+func hashOwnerToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// ownerExpiresAt 返回站点可改删时间窗的截止时间（CreatedAt + 12h）。
+func ownerExpiresAt(site *registry.Site) time.Time {
+	return site.CreatedAt.Add(registry.OwnerWindow)
+}
+
+// ownerEditable 报告站点在 now 时刻是否处于可改删窗口内。
+func ownerEditable(site *registry.Site, now time.Time) bool {
+	return now.Sub(site.CreatedAt) <= registry.OwnerWindow
+}
+
+// requireSiteOwner 校验请求方对站点的归属与 12h 时间窗。
+// 未通过时已写回 403（无归属/凭据错误）或 410（超出 12h 窗口）响应，返回 false。
+// 401（登录层）之外不改动原有错误响应结构；带 unchanged 便于前端确定回滚。
+func (s *Server) requireSiteOwner(c *gin.Context, site *registry.Site) bool {
+	token := strings.TrimSpace(c.GetHeader(ownerTokenHeader))
+	if token == "" {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":     "owner token required: site can only be modified by its creator",
+			"code":      "owner_required",
+			"unchanged": true,
+		})
+		return false
+	}
+	if site.OwnerHash == "" {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":     "site has no owner: only sites created from the home page form can be modified",
+			"code":      "owner_mismatch",
+			"unchanged": true,
+		})
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(hashOwnerToken(token)), []byte(site.OwnerHash)) != 1 {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":     "owner token does not match this site",
+			"code":      "owner_mismatch",
+			"unchanged": true,
+		})
+		return false
+	}
+	if !ownerEditable(site, time.Now()) {
+		c.JSON(http.StatusGone, gin.H{
+			"error":      "site can no longer be modified: 12h window expired",
+			"code":       "owner_window_expired",
+			"unchanged":  true,
+			"expires_at": ownerExpiresAt(site).Format(time.RFC3339),
+		})
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleRegisterSite(c *gin.Context) {
 	var req struct {
 		GitURL string `json:"git_url"`
@@ -408,7 +481,12 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 		}
 	}
 
-	site, err := s.registry.Register(gitURL, req.PathID, ref, providerType, nil, req.Hidden)
+	ownerToken, err := generateOwnerToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create owner credential"})
+		return
+	}
+	site, err := s.registry.RegisterOwned(gitURL, req.PathID, ref, providerType, nil, req.Hidden, hashOwnerToken(ownerToken))
 	if err != nil {
 		if errors.Is(err, registry.ErrSiteLimitReached) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
@@ -423,8 +501,10 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
-		"pathid": site.PathID,
-		"url":    fmt.Sprintf("%s/%s/", s.requestBaseURL(c), site.PathID),
+		"pathid":      site.PathID,
+		"url":         fmt.Sprintf("%s/%s/", s.requestBaseURL(c), site.PathID),
+		"owner_token": ownerToken,
+		"expires_at":  ownerExpiresAt(site).Format(time.RFC3339),
 	})
 }
 
@@ -433,6 +513,10 @@ func (s *Server) handleRegisterSite(c *gin.Context) {
 // q（匹配 pathid/git_url/ref/provider，大小写不敏感）。隐藏站点永不出现在响应中。
 // 响应同时带 total/offset/limit，前端据此分页，不再一次性拉全量。
 func (s *Server) handleListSites(c *gin.Context) {
+	if c.Query("mine") == "1" {
+		s.handleListMySites(c)
+		return
+	}
 	limit, err := sitesQueryInt(c.Query("limit"), defaultSitesPageLimit, 1, maxSitesPageLimit)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
@@ -463,6 +547,39 @@ func (s *Server) handleListSites(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"sites": result, "total": total, "offset": offset, "limit": limit})
 }
 
+// handleListMySites 处理 GET /api/sites?mine=1：按请求头 token 的哈希返回该凭据
+// 名下的全部站点（含隐藏站点），并附带 editable/deletable/expires_at 管理字段。
+// 未携带 token 时 403 owner_required，不泄露任何站点信息。
+func (s *Server) handleListMySites(c *gin.Context) {
+	token := strings.TrimSpace(c.GetHeader(ownerTokenHeader))
+	if token == "" {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "owner token required for mine=1",
+			"code":  "owner_required",
+		})
+		return
+	}
+	now := time.Now()
+	sites := s.registry.ListByOwnerHash(hashOwnerToken(token))
+	result := make([]gin.H, len(sites))
+	for i, site := range sites {
+		editable := ownerEditable(site, now)
+		result[i] = gin.H{
+			"pathid":     site.PathID,
+			"git_url":    site.GitURL,
+			"ref":        site.Ref,
+			"provider":   site.Provider,
+			"created_at": site.CreatedAt,
+			"views":      site.Views,
+			"hidden":     site.Hidden,
+			"editable":   editable,
+			"deletable":  editable,
+			"expires_at": ownerExpiresAt(site).Format(time.RFC3339),
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"sites": result, "total": len(result)})
+}
+
 const (
 	defaultSitesPageLimit = 100
 	maxSitesPageLimit     = 500
@@ -484,6 +601,14 @@ func sitesQueryInt(raw string, fallback, minValue, maxValue int) (int, error) {
 
 func (s *Server) handleDeleteSite(c *gin.Context) {
 	pathID := c.Param("pathid")
+	site, err := s.registry.Get(pathID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
+		return
+	}
+	if !s.requireSiteOwner(c, site) {
+		return
+	}
 	if err := s.registry.Remove(pathID); err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -525,6 +650,18 @@ func (s *Server) handleSetHidden(c *gin.Context) {
 		})
 		return
 	}
+	site, getErr := s.registry.Get(pathID)
+	if getErr != nil {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error":     "site not found",
+			"code":      "site_not_found",
+			"unchanged": true,
+		})
+		return
+	}
+	if !s.requireSiteOwner(c, site) {
+		return
+	}
 	if err := s.registry.SetHidden(pathID, *req.Hidden); err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -546,6 +683,86 @@ func (s *Server) handleSetHidden(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"hidden": *req.Hidden})
+}
+
+// handlePatchSite 处理 PATCH /api/sites/:pathid：在 12h 窗口内由创建者修改
+// git_url / ref / hidden 等可改字段（至少提供一个）。预置站点、他人站点、超窗站点
+// 分别在 requireSiteOwner 内被 403/410 拒绝。
+func (s *Server) handlePatchSite(c *gin.Context) {
+	pathID := c.Param("pathid")
+	var req struct {
+		GitURL *string `json:"git_url"`
+		Ref    *string `json:"ref"`
+		Hidden *bool   `json:"hidden"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "code": "invalid_request"})
+		return
+	}
+	if req.GitURL == nil && req.Ref == nil && req.Hidden == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no updatable field provided: git_url, ref or hidden", "code": "invalid_request"})
+		return
+	}
+	site, err := s.registry.Get(pathID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
+		return
+	}
+	if !s.requireSiteOwner(c, site) {
+		return
+	}
+
+	patch := registry.SitePatch{Ref: req.Ref, Hidden: req.Hidden}
+	if req.GitURL != nil {
+		gitURL := strings.TrimSpace(*req.GitURL)
+		if gitURL == "" || !isHTTPSGitURL(gitURL) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "git_url must be a plain http(s) URL with a host and no userinfo", "code": "invalid_request"})
+			return
+		}
+		providerType := s.provider.IdentifyProvider(gitURL)
+		if providerType == "" {
+			msg := "unsupported git provider"
+			if hint := s.provider.SsrfHint(gitURL); hint != "" {
+				msg += ": " + hint
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg, "code": "invalid_request"})
+			return
+		}
+		if providerType == "github" {
+			if normalizedURL, _, normErr := provider.NormalizeGitHubURL(gitURL); normErr == nil {
+				gitURL = normalizedURL
+			}
+		}
+		patch.GitURL = &gitURL
+		patch.Provider = &providerType
+	}
+	if req.Ref != nil && !registry.IsValidRef(*req.Ref) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid ref", "code": "invalid_request"})
+		return
+	}
+
+	updated, err := s.registry.Update(pathID, patch)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "site not found", "code": "site_not_found"})
+			return
+		}
+		if errors.Is(err, registry.ErrPersistFailed) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save site state", "code": "persist_failed"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "invalid_request"})
+		return
+	}
+	s.cache.Invalidate(pathID + ":")
+	s.textCache.Invalidate(pathID + ":")
+	c.JSON(http.StatusOK, gin.H{
+		"pathid":   updated.PathID,
+		"git_url":  updated.GitURL,
+		"ref":      updated.Ref,
+		"provider": updated.Provider,
+		"hidden":   updated.Hidden,
+	})
 }
 
 func (s *Server) handleGetTree(c *gin.Context) {

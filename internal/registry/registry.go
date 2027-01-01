@@ -15,6 +15,10 @@ import (
 // DefaultMaxSites 是注册表记录总数（含隐藏站点）的默认上限。
 const DefaultMaxSites = 500
 
+// OwnerWindow 是首页新增站点允许改删的时间窗（自 CreatedAt 起 12 小时）。
+// 服务端对修改/删除请求同时校验归属凭据哈希与这个时间窗。
+const OwnerWindow = 12 * time.Hour
+
 var (
 	ErrDuplicatePathID  = errors.New("pathid already exists")
 	ErrNotFound         = errors.New("site not found")
@@ -38,6 +42,9 @@ type Site struct {
 	CreatedAt time.Time
 	Views     int64 // 站点被打开（viewer 页面）的次数；内存累加，防抖落盘
 	Hidden    bool  // 创建时可指定，后续可通过 SetHidden 修改。true=不进公开 /api/sites 列表，直链 /{pathid}/ 仍可访问
+	// OwnerHash 是首页创建站点时下发凭据的 SHA-256 十六进制哈希（不存明文、不进日志）。
+	// 为空表示配置预置站点或旧记录，不可经修改/删除接口变更。
+	OwnerHash string
 }
 
 type Registry struct {
@@ -109,6 +116,7 @@ func (r *Registry) EnablePersistence(path string) error {
 			CreatedAt: rec.CreatedAt,
 			Views:     rec.Views,
 			Hidden:    rec.Hidden,
+			OwnerHash: rec.OwnerHash,
 		}
 	}
 	r.store = st
@@ -197,6 +205,7 @@ func (r *Registry) snapshot() []stateRecord {
 			CreatedAt: s.CreatedAt,
 			Views:     s.Views,
 			Hidden:    s.Hidden,
+			OwnerHash: s.OwnerHash,
 		})
 	}
 	return records
@@ -220,6 +229,12 @@ var reservedPrefixes = map[string]bool{
 }
 
 func (r *Registry) Register(gitURL, pathID, ref string, providerType string, auth *Auth, hidden bool) (*Site, error) {
+	return r.RegisterOwned(gitURL, pathID, ref, providerType, auth, hidden, "")
+}
+
+// RegisterOwned 与 Register 相同，但额外记录首页创建记录的所有权哈希（ownerHash）。
+// ownerHash 为空等价于 Register（配置预置站点无归属，不可经改删接口变更）。
+func (r *Registry) RegisterOwned(gitURL, pathID, ref string, providerType string, auth *Auth, hidden bool, ownerHash string) (*Site, error) {
 	r.persistMu.Lock()
 	defer r.persistMu.Unlock()
 
@@ -256,6 +271,7 @@ func (r *Registry) Register(gitURL, pathID, ref string, providerType string, aut
 		Auth:      cloneAuth(auth),
 		CreatedAt: time.Now(),
 		Hidden:    hidden,
+		OwnerHash: ownerHash,
 	}
 
 	r.sites[pathID] = site
@@ -311,6 +327,7 @@ func clonePublicSite(s *Site) *Site {
 		CreatedAt: s.CreatedAt,
 		Views:     s.Views,
 		Hidden:    s.Hidden,
+		OwnerHash: s.OwnerHash,
 	}
 }
 
@@ -457,6 +474,78 @@ func (r *Registry) SetHidden(pathID string, hidden bool) error {
 	}
 
 	return nil
+}
+
+// ListByOwnerHash 返回归属哈希匹配的站点（含隐藏站点），按创建时间倒序。
+func (r *Registry) ListByOwnerHash(ownerHash string) []*Site {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	matched := make([]*Site, 0)
+	if ownerHash == "" {
+		return matched
+	}
+	for _, s := range r.sites {
+		if s.OwnerHash == ownerHash {
+			matched = append(matched, clonePublicSite(s))
+		}
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+			return matched[i].CreatedAt.After(matched[j].CreatedAt)
+		}
+		return matched[i].PathID < matched[j].PathID
+	})
+	return matched
+}
+
+// SitePatch 描述可经 PATCH /api/sites/:pathid 修改的字段；nil 表示不改。
+type SitePatch struct {
+	GitURL   *string
+	Ref      *string
+	Hidden   *bool
+	Provider *string
+}
+
+// Update 修改站点的可改字段并落盘。仅当字段非 nil 时覆盖；落盘失败时回滚内存并返回错误。
+// 不修改 CreatedAt/OwnerHash，保证 12h 窗口与归属判定在修改后依然按首次创建时间计算。
+func (r *Registry) Update(pathID string, patch SitePatch) (*Site, error) {
+	if patch.Ref != nil && !IsValidRef(*patch.Ref) {
+		return nil, errors.New("invalid ref: must be 1-200 chars of [a-zA-Z0-9._/-], no \"..\", no leading/trailing \"/\" or \".\" in each segment, no trailing \".lock\"")
+	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	site, ok := r.sites[pathID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	prev := *site
+	if patch.GitURL != nil {
+		site.GitURL = *patch.GitURL
+	}
+	if patch.Ref != nil {
+		site.Ref = *patch.Ref
+	}
+	if patch.Hidden != nil {
+		site.Hidden = *patch.Hidden
+	}
+	if patch.Provider != nil {
+		site.Provider = *patch.Provider
+	}
+
+	if r.store != nil {
+		if err := r.store.Save(r.snapshot()); err != nil {
+			*site = prev
+			log.Printf("registry: failed to persist state: %v", err)
+			return nil, fmt.Errorf("%w: %w", ErrPersistFailed, err)
+		}
+		r.viewsDirty = false
+	}
+	return clonePublicSite(site), nil
 }
 
 func generatePathID() string {
