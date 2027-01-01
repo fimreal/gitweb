@@ -355,19 +355,19 @@
     function loadViewerUI() {
         const fallback = { tab: 'files', minimized: null };
         try {
-            const rawStr = localStorage.getItem(VIEWER_UI_KEY);
-            if (rawStr === null) {
-                const legacy = localStorage.getItem(LEGACY_EXPAND_KEY);
-                if (legacy !== null) {
-                    localStorage.removeItem(LEGACY_EXPAND_KEY);
-                    if (legacy === '1') {
-                        const migrated = { tab: 'files', minimized: false };
-                        localStorage.setItem(VIEWER_UI_KEY, JSON.stringify(migrated));
-                        return migrated;
-                    }
+            let rawStr = localStorage.getItem(VIEWER_UI_KEY);
+            const legacy = localStorage.getItem(LEGACY_EXPAND_KEY);
+            if (legacy !== null) {
+                // 旧全局键只被第一个打开的站点+仓库消费一次，之后立即删除，
+                // 避免 A 的展开偏好让首次打开的 B 自动展开；已有新键时只清理旧键。
+                if (rawStr === null && legacy === '1') {
+                    const migrated = { tab: 'files', minimized: false };
+                    localStorage.setItem(VIEWER_UI_KEY, JSON.stringify(migrated));
+                    rawStr = JSON.stringify(migrated);
                 }
-                return fallback;
+                localStorage.removeItem(LEGACY_EXPAND_KEY);
             }
+            if (rawStr === null) return fallback;
             const raw = JSON.parse(rawStr);
             if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
             return {
