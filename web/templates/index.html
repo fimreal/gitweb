@@ -95,6 +95,7 @@
 
     <!-- 右下角入口：点开站点列表浮层 -->
     <button class="sites-entry-btn" id="sites-entry-btn" title="站点列表" aria-label="站点列表"
+            aria-expanded="false" aria-controls="sites-overlay"
             data-en-title="Sites" data-zh-title="站点列表">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
     </button>
@@ -116,6 +117,7 @@
                        data-placeholder-en="Search..."
                        data-placeholder-zh="搜索...">
             </div>
+            <div class="sites-panel-mine" id="sites-panel-mine" style="display:none;"></div>
             <div class="sites-panel-list" id="sites-panel-list"></div>
             <div class="sites-panel-empty" id="sites-panel-empty" style="display:none;"
                  data-en="No sites match your search." data-zh="没有匹配的站点。">No sites match your search.</div>
@@ -128,6 +130,33 @@
                 </span>
                 <button class="pager-btn" id="pager-next" disabled data-en="Next →" data-zh="下页 →">Next →</button>
             </div>
+        </div>
+    </div>
+
+    <!-- 编辑弹层：仅对 12h 窗口内且本浏览器持有凭据的站点展示 -->
+    <div class="site-edit-backdrop" id="site-edit-backdrop" hidden>
+        <div class="site-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="site-edit-title">
+            <h2 class="site-edit-title" id="site-edit-title" data-en="Edit site" data-zh="编辑站点">Edit site</h2>
+            <form id="site-edit-form">
+                <input type="hidden" id="site-edit-pathid">
+                <label class="site-edit-field" for="site-edit-giturl">
+                    <span data-en="Git URL" data-zh="Git 地址">Git URL</span>
+                    <input type="text" id="site-edit-giturl" class="compact-input" required>
+                </label>
+                <label class="site-edit-field" for="site-edit-ref">
+                    <span data-en="Branch" data-zh="分支">Branch</span>
+                    <input type="text" id="site-edit-ref" class="compact-input" required>
+                </label>
+                <label class="site-edit-check" for="site-edit-public">
+                    <input type="checkbox" id="site-edit-public">
+                    <span data-en="Show in site list" data-zh="在站点列表显示">Show in site list</span>
+                </label>
+                <p class="site-edit-hint" data-en="Edits allowed within 12 hours of creation." data-zh="创建后 12 小时内可修改。">Edits allowed within 12 hours of creation.</p>
+                <div class="site-edit-actions">
+                    <button type="button" class="site-manage-btn" id="site-edit-cancel" data-en="Cancel" data-zh="取消">Cancel</button>
+                    <button type="submit" class="site-manage-btn primary" data-en="Save" data-zh="保存">Save</button>
+                </div>
+            </form>
         </div>
     </div>
 

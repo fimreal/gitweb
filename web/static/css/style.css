@@ -690,3 +690,120 @@ pre {
     letter-spacing: 0.06em;
     color: var(--secondary);
 }
+
+/* ---------- 首页记录管理：编辑/删除入口与编辑弹层 ---------- */
+.site-card-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 0;
+}
+.site-card-item .site-card { flex: 1 1 auto; }
+.site-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+.site-manage-btn {
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--fg);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    padding: 0.28rem 0.7rem;
+    min-height: 32px;
+    cursor: pointer;
+    transition: border-color 0.2s var(--ease-apple), color 0.2s var(--ease-apple), background 0.2s var(--ease-apple);
+}
+.site-manage-btn:hover { background: var(--hover-bg); border-color: var(--border-strong); }
+.site-manage-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+.site-manage-btn.primary {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: var(--on-accent);
+}
+.site-manage-btn.primary:hover { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); }
+.site-manage-btn.danger { color: var(--error); border-color: var(--error-border); }
+.site-manage-btn.danger:hover { background: var(--error-soft); }
+.site-expired-badge {
+    font-size: 0.72rem;
+    color: var(--secondary);
+    background: var(--panel-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--r-pill);
+    padding: 0.15rem 0.55rem;
+    font-variant-numeric: tabular-nums;
+}
+.sites-panel-mine {
+    padding: 0 1.1rem 0.6rem;
+}
+.sites-panel-mine-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--secondary);
+    margin-bottom: 0.45rem;
+}
+.site-edit-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: var(--dialog-backdrop);
+}
+.site-edit-backdrop[hidden] { display: none; }
+.site-edit-dialog {
+    width: min(420px, 100%);
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-xl);
+    padding: 1.25rem;
+    color: var(--fg);
+}
+.site-edit-title {
+    font-size: 1.05rem;
+    font-weight: 650;
+    margin-bottom: 0.9rem;
+}
+.site-edit-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.82rem;
+    color: var(--secondary);
+}
+.site-edit-field .compact-input { width: 100%; }
+.site-edit-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--fg);
+    margin-bottom: 0.5rem;
+    min-height: 44px;
+}
+.site-edit-check input { accent-color: var(--accent-solid); width: 18px; height: 18px; }
+.site-edit-hint {
+    font-size: 0.78rem;
+    color: var(--secondary);
+    margin-bottom: 1rem;
+}
+.site-edit-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}

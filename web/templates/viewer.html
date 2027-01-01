@@ -320,6 +320,40 @@
     const defaultRef = '{{ .DefaultRef }}' || '{{ .Ref }}';
     const repoURL = new URL(gitURL);
     const viewerRoot = '/' + pathID + '/';
+
+    // ---------- 本地 UI 状态（按 pathID 隔离，仅存界面偏好，不含凭据/私有数据） ----------
+    const VIEWER_UI_KEY = 'gitweb_viewer_ui:' + pathID;
+    const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{22,128}$/;
+    function loadViewerUI() {
+        const fallback = { tab: 'files', minimized: null };
+        try {
+            const raw = JSON.parse(localStorage.getItem(VIEWER_UI_KEY) || 'null');
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+            return {
+                tab: raw.tab === 'toc' ? 'toc' : 'files',
+                minimized: typeof raw.minimized === 'boolean' ? raw.minimized : null
+            };
+        } catch (_) {
+            return fallback;
+        }
+    }
+    function saveViewerUI(patch) {
+        const cur = loadViewerUI();
+        const next = { tab: cur.tab, minimized: cur.minimized };
+        if (patch && (patch.tab === 'toc' || patch.tab === 'files')) next.tab = patch.tab;
+        if (patch && typeof patch.minimized === 'boolean') next.minimized = patch.minimized;
+        try { localStorage.setItem(VIEWER_UI_KEY, JSON.stringify(next)); } catch (_) { /* Keep defaults. */ }
+    }
+    function ownerTokenForSite() {
+        try {
+            const map = JSON.parse(localStorage.getItem('gitweb_owner_site_tokens') || 'null');
+            if (!map || typeof map !== 'object' || Array.isArray(map)) return '';
+            const t = map[pathID];
+            return typeof t === 'string' && OWNER_TOKEN_RE.test(t) ? t : '';
+        } catch (_) {
+            return '';
+        }
+    }
     let currentRef = '{{ .Ref }}'; // 临时分支：切换分支时改写，不持久化
     let selectedDirectory = null;
     let treeReady;
@@ -871,6 +905,7 @@
             retryBtn,
             getLang: () => currentLang,
             toast,
+            getOwnerToken: ownerTokenForSite,
             fetch: (url, init) => fetch(url, init)
         });
 
@@ -2135,6 +2170,7 @@
         treeMode = mode === 'toc' ? 'toc' : 'files';
         if (treeMode === 'toc' && searchOpen) setSearchOpen(false);
         updateTreeModeUI();
+        saveViewerUI({ tab: treeMode });
         if (focusTab) document.getElementById(treeMode === 'toc' ? 'tree-outline-tab' : 'tree-files-tab')?.focus();
     }
 
@@ -2142,6 +2178,8 @@
         const filesTab = document.getElementById('tree-files-tab');
         const outlineTab = document.getElementById('tree-outline-tab');
         if (!filesTab || !outlineTab) return;
+        const savedUI = loadViewerUI();
+        if (savedUI.tab === 'toc') treeMode = 'toc';
         updateTreeModeUI();
         let minimized = false;
         new MutationObserver(() => {
@@ -2336,8 +2374,13 @@
 
     // ---------- 浮窗交互 ----------
     // 位置持久化：气泡、窗口各自的 left/top 存 localStorage。
-    const POS_KEY = 'gitweb_viewer_pos';
-    function loadPos() { try { return JSON.parse(localStorage.getItem(POS_KEY)) || {}; } catch (e) { return {}; } }
+    const POS_KEY = 'gitweb_viewer_pos:' + pathID;
+    function loadPos() {
+        try {
+            const p = JSON.parse(localStorage.getItem(POS_KEY));
+            return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+        } catch (e) { return {}; }
+    }
     function savePos(patch) {
         try {
             const cur = loadPos();
@@ -2774,6 +2817,7 @@
         function toMiniIsland(skipAnim) {
             // 若当前是停靠态，先退出停靠再最小化（避免 docked 与 minimized class 共存冲突）
             if (win.classList.contains('docked')) undock();
+            if (!skipAnim) saveViewerUI({ minimized: true });
             const next = computeMiniIslandPos();
             persistPos({ dockLeft: next.x, dockTop: next.y, dockSnap: next.snap });
             const apply = () => {
@@ -2798,6 +2842,7 @@
             }
         }
         function fromMiniIsland() {
+            saveViewerUI({ minimized: false });
             // 先计算展开态目标尺寸与位置，避免在 minimized 48×48 状态下读取 offsetWidth 错误
             const g = computeFloatingGeometry();
             const apply = () => {
@@ -2881,6 +2926,7 @@
                 persistPos(patch);
             }
 
+            if (!opts.skipPersist && !opts.autoFrom && !opts.restoredAuto) saveViewerUI({ minimized: false });
             hideDockMenu();
             // 显示标题栏切换按钮
             if (dockSwitchBtn) dockSwitchBtn.style.display = 'flex';
@@ -3413,7 +3459,10 @@
             }
         }
 
-        const startExpanded = (() => { try { return localStorage.getItem(EXPAND_KEY) === '1'; } catch (e) { return false; } })();
+        const savedUIStart = loadViewerUI();
+        const legacyExpanded = (() => { try { return localStorage.getItem(EXPAND_KEY) === '1'; } catch (e) { return false; } })();
+        const startExpanded = savedUIStart.minimized === false
+            || (savedUIStart.minimized === null && legacyExpanded);
         const bubbleSeen = (() => { try { return localStorage.getItem(BUBBLE_SEEN_KEY) === '1'; } catch (e) { return false; } })();
 
         win.classList.add('show');
