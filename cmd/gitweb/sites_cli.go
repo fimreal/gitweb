@@ -3,16 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/fimreal/gitweb/internal/registry"
 )
 
 const ownerTokenHeader = "X-Gitweb-Owner-Token"
@@ -30,7 +32,9 @@ type siteRecord struct {
 }
 
 type siteListResponse struct {
-	Sites []siteRecord `json:"sites"`
+	Sites  []siteRecord `json:"sites"`
+	Total  *int         `json:"total"`
+	Offset *int         `json:"offset"`
 }
 
 type siteCommand struct {
@@ -39,46 +43,48 @@ type siteCommand struct {
 	token  string
 	stdout io.Writer
 	stderr io.Writer
-	getenv func(string) string
 }
 
 func runSiteCommand(name string, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	if name == "edit" {
-		name = "patch"
-	}
 	fs := flag.NewFlagSet("gitweb "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	serverURL := fs.String("server", "", "gitweb server URL (or GITWEB_SERVER)")
-	tokenFile := fs.String("token-file", "", "read owner token from a local file (or GITWEB_OWNER_TOKEN_FILE)")
-	jsonOutput := fs.Bool("json", false, "print list response as JSON")
-	mine := fs.Bool("mine", false, "list sites owned by the supplied owner token, including hidden sites")
-	gitURL := fs.String("git-url", "", "new git repository URL")
-	ref := fs.String("ref", "", "new branch or tag ref")
-	hidden := fs.String("hidden", "", "set visibility: true or false")
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: gitweb %s [flags]", name)
-		if name == "patch" || name == "delete" {
-			fmt.Fprint(stderr, " <pathid>")
-		}
-		fmt.Fprintln(stderr)
-		fs.PrintDefaults()
-		fmt.Fprintln(stderr, "Owner credential: GITWEB_OWNER_TOKEN or --token-file / GITWEB_OWNER_TOKEN_FILE. Never pass it as a flag.")
+	// Never echo parser errors: malformed arguments may contain credentials.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	serverURL := fs.String("server", "", "gitweb server URL (GITWEB_SERVER or http://localhost:8080)")
+	tokenFile := fs.String("token-file", "", "private owner token file (GITWEB_OWNER_TOKEN_FILE)")
+	var jsonOutput, mine bool
+	var gitURL, ref, hidden string
+	usage := "Usage: gitweb " + name + " [flags]"
+	if name != "list" {
+		usage += " <pathid>"
 	}
-	if err := fs.Parse(args); err != nil {
+	switch name {
+	case "list":
+		fs.BoolVar(&jsonOutput, "json", false, "print all results as a JSON array")
+		fs.BoolVar(&mine, "mine", false, "list owned sites including hidden sites; default: all public sites, ignoring owner credentials")
+	case "patch", "edit":
+		fs.StringVar(&gitURL, "git-url", "", "new git repository URL")
+		fs.StringVar(&ref, "ref", "", "new branch or tag ref")
+		fs.StringVar(&hidden, "hidden", "", "set visibility: true or false")
+	case "delete":
+	default:
 		return 2
 	}
-	if name == "patch" || name == "delete" {
-		if fs.NArg() != 1 {
-			fs.Usage()
+	if err := fs.Parse(args); err == flag.ErrHelp {
+		fmt.Fprintln(stdout, usage)
+		fs.SetOutput(stdout)
+		fs.PrintDefaults()
+		fmt.Fprintln(stdout, "Owner credential: use GITWEB_OWNER_TOKEN or a private token file. Changes require ownership and expire after 12 hours.")
+		return 0
+	} else if err != nil || (name == "list" && fs.NArg() != 0) || (name != "list" && (fs.NArg() != 1 || !registry.IsValidPathID(fs.Arg(0)))) {
+		fmt.Fprintln(stderr, usage, "(see --help)")
+		return 2
+	}
+	if name == "patch" || name == "edit" {
+		if (hidden != "" && hidden != "true" && hidden != "false") || (gitURL == "" && ref == "" && hidden == "") {
+			fmt.Fprintln(stderr, "gitweb: specify --git-url, --ref or --hidden true|false")
 			return 2
 		}
-	} else if fs.NArg() != 0 {
-		fs.Usage()
-		return 2
-	}
-	if (*hidden != "" && *hidden != "true" && *hidden != "false") || (name == "patch" && *gitURL == "" && *ref == "" && *hidden == "") {
-		fs.Usage()
-		return 2
 	}
 	server := *serverURL
 	if server == "" {
@@ -88,60 +94,71 @@ func runSiteCommand(name string, args []string, stdout, stderr io.Writer, getenv
 		server = "http://localhost:8080"
 	}
 	u, err := url.Parse(server)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.ForceQuery || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		fmt.Fprintln(stderr, "gitweb: invalid server URL")
 		return 2
 	}
 	server = strings.TrimRight(server, "/")
-	token := getenv("GITWEB_OWNER_TOKEN")
-	if *tokenFile == "" {
-		*tokenFile = getenv("GITWEB_OWNER_TOKEN_FILE")
-	}
-	if *tokenFile != "" {
-		info, err := os.Lstat(*tokenFile)
-		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-			fmt.Fprintln(stderr, "gitweb: owner token file must be a private regular file (permissions 0600 or stricter)")
-			return 2
-		}
-		if abs, err := filepath.Abs(*tokenFile); err == nil {
-			*tokenFile = abs
-		}
-		b, err := os.ReadFile(*tokenFile)
+	// API clients must use the final server address. Never replay a custom
+	// credential header or a mutation body on a redirect.
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := siteCommand{client: client, server: server, stdout: stdout, stderr: stderr}
+	if name != "list" || mine {
+		c.token, err = readOwnerToken(*tokenFile, getenv)
 		if err != nil {
-			fmt.Fprintln(stderr, "gitweb: cannot read owner token file")
+			fmt.Fprintln(stderr, err)
 			return 2
 		}
-		fileToken := strings.TrimSpace(string(b))
-		if token != "" && token != fileToken {
-			fmt.Fprintln(stderr, "gitweb: owner token sources disagree")
-			return 2
-		}
-		token = fileToken
 	}
-	c := siteCommand{client: &http.Client{Timeout: 15 * time.Second}, server: server, token: token, stdout: stdout, stderr: stderr}
 	switch name {
 	case "list":
-		return c.list(*mine, *jsonOutput)
-	case "patch":
+		return c.list(mine, jsonOutput)
+	case "patch", "edit":
 		body := map[string]any{}
-		if *gitURL != "" {
-			body["git_url"] = *gitURL
+		if gitURL != "" {
+			body["git_url"] = gitURL
 		}
-		if *ref != "" {
-			body["ref"] = *ref
+		if ref != "" {
+			body["ref"] = ref
 		}
-		if *hidden != "" {
-			body["hidden"] = *hidden == "true"
+		if hidden != "" {
+			body["hidden"] = hidden == "true"
 		}
-		return c.request(http.MethodPatch, "/api/sites/"+url.PathEscape(fs.Arg(0)), body, false)
+		return c.request(http.MethodPatch, "/api/sites/"+url.PathEscape(fs.Arg(0)), body, nil)
 	case "delete":
-		return c.request(http.MethodDelete, "/api/sites/"+url.PathEscape(fs.Arg(0)), nil, false)
+		return c.request(http.MethodDelete, "/api/sites/"+url.PathEscape(fs.Arg(0)), nil, nil)
 	default:
 		return 2
 	}
 }
 
-func (c siteCommand) request(method, endpoint string, body any, allowEmpty bool) int {
+func readOwnerToken(tokenFile string, getenv func(string) string) (string, error) {
+	token := getenv("GITWEB_OWNER_TOKEN")
+	if tokenFile == "" {
+		tokenFile = getenv("GITWEB_OWNER_TOKEN_FILE")
+	}
+	if tokenFile != "" {
+		info, err := os.Lstat(tokenFile)
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return "", errors.New("gitweb: owner token file must be a private regular file (permissions 0600 or stricter)")
+		}
+		b, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return "", errors.New("gitweb: cannot read owner token file")
+		}
+		fileToken := strings.TrimSpace(string(b))
+		if token != "" && token != fileToken {
+			return "", errors.New("gitweb: owner token sources disagree")
+		}
+		token = fileToken
+	}
+	if token == "" {
+		return "", errors.New("gitweb: this operation requires GITWEB_OWNER_TOKEN or a private owner token file")
+	}
+	return token, nil
+}
+
+func (c siteCommand) request(method, endpoint string, body any, page *siteListResponse) int {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -188,58 +205,41 @@ func (c siteCommand) request(method, endpoint string, body any, allowEmpty bool)
 		fmt.Fprintf(c.stderr, "gitweb: server request failed (HTTP %d)\n", resp.StatusCode)
 		return 1
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	if page != nil {
+		const maxPage = 4 << 20
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
+		if err != nil || len(data) > maxPage || (json.Unmarshal(data, page) != nil && json.Unmarshal(data, &page.Sites) != nil) || page.Sites == nil {
+			fmt.Fprintln(c.stderr, "gitweb: invalid site list response")
+			return 1
+		}
+	}
 	return 0
 }
 
 func (c siteCommand) list(mine, jsonOutput bool) int {
-	endpoint := "/api/sites"
-	if mine {
-		if c.token == "" {
-			fmt.Fprintln(c.stderr, "gitweb: --mine requires GITWEB_OWNER_TOKEN or an owner token file")
-			return 2
+	sites := make([]siteRecord, 0)
+	for {
+		offset := len(sites)
+		endpoint := fmt.Sprintf("/api/sites?offset=%d&limit=100", offset)
+		if mine {
+			endpoint = "/api/sites?mine=1"
 		}
-		endpoint += "?mine=1"
-	}
-	req, err := http.NewRequest(http.MethodGet, c.server+endpoint, nil)
-	if err != nil {
-		fmt.Fprintln(c.stderr, "gitweb: invalid request")
-		return 1
-	}
-	if c.token != "" {
-		req.Header.Set(ownerTokenHeader, c.token)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		fmt.Fprintln(c.stderr, "gitweb: request failed")
-		return 1
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		fmt.Fprintln(c.stderr, "gitweb: server authentication required; sign in to the server first")
-		return 1
-	}
-	if resp.StatusCode == http.StatusForbidden {
-		fmt.Fprintln(c.stderr, "gitweb: owner credential rejected (HTTP 403)")
-		return 1
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		fmt.Fprintf(c.stderr, "gitweb: server request failed (HTTP %d)\n", resp.StatusCode)
-		return 1
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		fmt.Fprintln(c.stderr, "gitweb: invalid site list response")
-		return 1
-	}
-	var sites []siteRecord
-	if err := json.Unmarshal(data, &sites); err != nil {
-		var result siteListResponse
-		if err := json.Unmarshal(data, &result); err != nil {
-			fmt.Fprintln(c.stderr, "gitweb: invalid site list response")
+		var page siteListResponse
+		if code := c.request(http.MethodGet, endpoint, nil, &page); code != 0 {
+			return code
+		}
+		if page.Offset != nil && *page.Offset != offset {
+			fmt.Fprintln(c.stderr, "gitweb: unexpected site list offset")
 			return 1
 		}
-		sites = result.Sites
+		sites = append(sites, page.Sites...)
+		if page.Total == nil || len(sites) >= *page.Total {
+			break
+		}
+		if mine || len(page.Sites) == 0 || len(sites) > 1000000 {
+			fmt.Fprintln(c.stderr, "gitweb: incomplete site list")
+			return 1
+		}
 	}
 	if jsonOutput {
 		if err := json.NewEncoder(c.stdout).Encode(sites); err != nil {

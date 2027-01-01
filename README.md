@@ -94,13 +94,15 @@ The source repository defaults to `fimreal/gitweb` and can be overridden:
 GITWEB_UPGRADE_REPO=<owner>/<repo> gitweb upgrade
 ```
 
+Version numbers appear in exactly two places: the confirmation prompt (current → target) and the success summary. Failures stay fixed-category — no paths, URLs or underlying system errors, since the install directory and download URLs may contain version numbers. The tradeoff: errors never show concrete paths.
+
 ### Manage registered sites
 
-The CLI talks to a running gitweb server. Set `GITWEB_SERVER` or pass `--server` to select it. Public sites can be listed without a credential; use `--mine` with an owner token to include your hidden sites. The token is accepted only from the environment or a local file (never a command-line value):
+Use `--server` or `GITWEB_SERVER` to select the final server address (default `http://localhost:8080`). Use HTTPS remotely; the CLI does not follow redirects. `list` fetches all public pages without reading or sending owner credentials. `list --mine` includes hidden sites and returns only sites owned by the supplied token.
 
 ```bash
 export GITWEB_SERVER=https://gitweb.example.com
-export GITWEB_OWNER_TOKEN='token-returned-when-registering-your-site'
+export GITWEB_OWNER_TOKEN_FILE="$HOME/.config/gitweb/mysite.token"
 gitweb list
 gitweb list --mine --json
 gitweb patch --ref release-2 --hidden true mysite
@@ -108,9 +110,7 @@ gitweb edit --git-url https://github.com/team/new-repo --hidden false mysite
 gitweb delete mysite
 ```
 
-Alternatively set `GITWEB_OWNER_TOKEN_FILE` or pass `--token-file /path/to/token`. Keep this file private. The server remains authoritative for ownership and the 12-hour edit/delete window; HTTP 403 means the token does not own the site, and HTTP 410 means the window expired. `edit` is an alias for `patch`.
-
-Version numbers appear in exactly two places: the confirmation prompt (current → target) and the success summary. Failures stay fixed-category — no paths, URLs or underlying system errors, since the install directory and download URLs may contain version numbers. The tradeoff: errors never show concrete paths.
+Store only the registration response’s `owner_token` in the private file (mode `0600`, no symlinks). Alternatively select the file with `--token-file` or inject `GITWEB_OWNER_TOKEN` via a secret manager. Never put tokens in command arguments or logs. `edit` aliases `patch`.
 
 ## Configuration
 
@@ -222,27 +222,30 @@ at startup instead of serving with persistence that could never succeed.
 
 ## API
 
-No authentication. Anyone can register a repository.
+Registration is public by default. Password-protected instances also require login; an owner token does not replace login. The management operations below require an ownership-aware server.
 
-### Register a site
+### Register and save the credential
+
+`POST /api/sites` returns an `owner_token` on success. This example uses `jq` to save it to a new private file without printing the response. Keep the file safe and out of version control.
+
 ```bash
-curl -X POST http://localhost:8080/api/sites \
-  -H "Content-Type: application/json" \
-  -d '{
-    "git_url": "https://github.com/username/repo",
-    "pathid": "mysite",
-    "ref": "main"
-  }'
+export GITWEB_SERVER=http://localhost:8080
+GITWEB_OWNER_TOKEN_FILE=$(mktemp) || exit 1
+export GITWEB_OWNER_TOKEN_FILE
+curl -fsS "$GITWEB_SERVER/api/sites" \
+  -H 'Content-Type: application/json' \
+  -d '{"git_url":"https://github.com/username/repo","pathid":"mysite","ref":"main"}' \
+  | jq -er '.owner_token // empty' > "$GITWEB_OWNER_TOKEN_FILE"
 ```
 
-### List sites
-```bash
-curl http://localhost:8080/api/sites
-```
+### List, update and delete sites
 
-### Delete a site
+`GET /api/sites` lists public sites only. The CLI sends `X-Gitweb-Owner-Token` for `GET /api/sites?mine=1`, `PATCH /api/sites/:pathid` and `DELETE /api/sites/:pathid`. The same header is required for `PATCH /api/sites/:pathid/hidden`. Only the owner can edit or delete within 12 hours of creation. Configuration presets cannot be changed this way. HTTP 403 means access denied; 410 means the window expired.
+
 ```bash
-curl -X DELETE http://localhost:8080/api/sites/mysite
+gitweb list --mine --json
+gitweb patch --hidden true mysite
+gitweb delete mysite
 ```
 
 ### Refresh cache

@@ -94,13 +94,15 @@ GITHUB_TOKEN=<token> gitweb upgrade
 GITWEB_UPGRADE_REPO=<owner>/<repo> gitweb upgrade
 ```
 
+版本号只出现在两处：确认提示（当前 → 目标）和成功摘要。失败的报错仍是固定分类文案，不携带路径、URL 或底层系统错误 —— 安装目录和下载链接都可能含版本号。代价是报错里拿不到具体路径。
+
 ### 管理已注册站点
 
-CLI 连接正在运行的 gitweb 服务。通过 `GITWEB_SERVER` 或 `--server` 指定服务地址。公开站点可直接列出；带 owner token 使用 `--mine` 可包含自己隐藏的站点。凭据仅从环境变量或本地文件读取，不接受命令行参数：
+通过 `--server` 或 `GITWEB_SERVER` 指定最终服务地址（默认 `http://localhost:8080`）。远程服务请用 HTTPS；CLI 不跟随重定向。`list` 自动读取全部公开分页，不读取或发送所有权凭据。`list --mine` 返回该凭据名下的站点（含隐藏站点）。
 
 ```bash
 export GITWEB_SERVER=https://gitweb.example.com
-export GITWEB_OWNER_TOKEN='注册站点时返回的所有权凭据'
+export GITWEB_OWNER_TOKEN_FILE="$HOME/.config/gitweb/mysite.token"
 gitweb list
 gitweb list --mine --json
 gitweb patch --ref release-2 --hidden true mysite
@@ -108,9 +110,7 @@ gitweb edit --git-url https://github.com/team/new-repo --hidden false mysite
 gitweb delete mysite
 ```
 
-也可设置 `GITWEB_OWNER_TOKEN_FILE` 或传入 `--token-file /path/to/token`，请限制凭据文件权限。归属和 12 小时改删窗口由服务端强制校验；HTTP 403 表示凭据不匹配，HTTP 410 表示操作窗口已过期。`edit` 是 `patch` 的别名。
-
-版本号只出现在两处：确认提示（当前 → 目标）和成功摘要。失败的报错仍是固定分类文案，不携带路径、URL 或底层系统错误 —— 安装目录和下载链接都可能含版本号。代价是报错里拿不到具体路径。
+凭据文件应只包含注册返回的 `owner_token`（权限 `0600`，非符号链接）。也可用 `--token-file` 指定文件，或通过密钥管理器注入 `GITWEB_OWNER_TOKEN`。请勿把凭据写入命令行或日志。`edit` 是 `patch` 的别名。
 
 ## 配置
 
@@ -206,27 +206,30 @@ sites:
 
 ## API
 
-无需鉴权，任何人都可以注册仓库。
+默认允许公开注册。启用服务访问密码时还需登录，所有权凭据不能替代登录。以下管理操作需要支持所有权校验的服务端。
 
-### 注册站点
+### 注册并保存凭据
+
+`POST /api/sites` 成功后返回 `owner_token`。以下示例用 `jq` 提取凭据并保存到新建的私有文件，不打印响应。请妥善保管，勿提交到仓库。
+
 ```bash
-curl -X POST http://localhost:8080/api/sites \
-  -H "Content-Type: application/json" \
-  -d '{
-    "git_url": "https://github.com/username/repo",
-    "pathid": "mysite",
-    "ref": "main"
-  }'
+export GITWEB_SERVER=http://localhost:8080
+GITWEB_OWNER_TOKEN_FILE=$(mktemp) || exit 1
+export GITWEB_OWNER_TOKEN_FILE
+curl -fsS "$GITWEB_SERVER/api/sites" \
+  -H 'Content-Type: application/json' \
+  -d '{"git_url":"https://github.com/username/repo","pathid":"mysite","ref":"main"}' \
+  | jq -er '.owner_token // empty' > "$GITWEB_OWNER_TOKEN_FILE"
 ```
 
-### 列出站点
-```bash
-curl http://localhost:8080/api/sites
-```
+### 列出、修改与删除站点
 
-### 删除站点
+`GET /api/sites` 仅返回公开站点。`GET /api/sites?mine=1`、`PATCH /api/sites/:pathid`、`PATCH /api/sites/:pathid/hidden` 和 `DELETE /api/sites/:pathid` 均需通过 `X-Gitweb-Owner-Token` 请求头提交凭据。仅创建者可在创建后 12 小时内修改或删除，配置预置站点不可改删。HTTP 403 表示无权操作，410 表示已过期。
+
 ```bash
-curl -X DELETE http://localhost:8080/api/sites/mysite
+gitweb list --mine --json
+gitweb patch --hidden true mysite
+gitweb delete mysite
 ```
 
 ### 刷新缓存

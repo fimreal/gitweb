@@ -42,7 +42,7 @@ func main() {
 		switch os.Args[1] {
 		case "list", "patch", "edit", "delete":
 			os.Exit(runSiteCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
-		case "help", "--help", "-h":
+		case "help":
 			printMainUsage(os.Stdout)
 			return
 		}
