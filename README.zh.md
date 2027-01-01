@@ -94,6 +94,22 @@ GITHUB_TOKEN=<token> gitweb upgrade
 GITWEB_UPGRADE_REPO=<owner>/<repo> gitweb upgrade
 ```
 
+### 管理已注册站点
+
+CLI 连接正在运行的 gitweb 服务。通过 `GITWEB_SERVER` 或 `--server` 指定服务地址。公开站点可直接列出；带 owner token 使用 `--mine` 可包含自己隐藏的站点。凭据仅从环境变量或本地文件读取，不接受命令行参数：
+
+```bash
+export GITWEB_SERVER=https://gitweb.example.com
+export GITWEB_OWNER_TOKEN='注册站点时返回的所有权凭据'
+gitweb list
+gitweb list --mine --json
+gitweb patch --ref release-2 --hidden true mysite
+gitweb edit --git-url https://github.com/team/new-repo --hidden false mysite
+gitweb delete mysite
+```
+
+也可设置 `GITWEB_OWNER_TOKEN_FILE` 或传入 `--token-file /path/to/token`，请限制凭据文件权限。归属和 12 小时改删窗口由服务端强制校验；HTTP 403 表示凭据不匹配，HTTP 410 表示操作窗口已过期。`edit` 是 `patch` 的别名。
+
 版本号只出现在两处：确认提示（当前 → 目标）和成功摘要。失败的报错仍是固定分类文案，不携带路径、URL 或底层系统错误 —— 安装目录和下载链接都可能含版本号。代价是报错里拿不到具体路径。
 
 ## 配置

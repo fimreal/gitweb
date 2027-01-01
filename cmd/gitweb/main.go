@@ -32,11 +32,20 @@ import (
 var version = "dev"
 
 func main() {
-	// upgrade 是唯一的子命令，必须在 flag.Parse 之前分发。
+	// 子命令必须在服务 flags.Parse 之前分发。
 	// 版本号只出现在确认提示与成功摘要里，错误信息仍不带路径/URL/底层错误。
 	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
 		runUpgrade(os.Args[2:])
 		return
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "list", "patch", "edit", "delete":
+			os.Exit(runSiteCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
+		case "help", "--help", "-h":
+			printMainUsage(os.Stdout)
+			return
+		}
 	}
 
 	configPath := flag.String("config", "", "path to config file")
@@ -48,11 +57,7 @@ func main() {
 	statePath := flag.String("state", "", "path to state file for persisted sites; empty = in-memory only (overrides config state_file; default: $GITWEB_STATE, else ./gitweb.state.json)")
 	allowHosts := flag.String("allow-host", "", "comma-separated extra hosts to allow through SSRF (e.g. git.example.com); for trusted self-hosted instances that resolve to private IPs")
 	showVersion := flag.Bool("v", false, "print version and exit")
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: gitweb [flags]")
-		fmt.Fprintln(flag.CommandLine.Output(), "       gitweb upgrade [--yes] [--version <tag>]   (replace this binary with a release)")
-		flag.PrintDefaults()
-	}
+	flag.Usage = func() { printMainUsage(flag.CommandLine.Output()); flag.PrintDefaults() }
 	flag.Parse()
 
 	if *showVersion {
@@ -233,6 +238,14 @@ func main() {
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)
 	reg.Close()
+}
+
+func printMainUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: gitweb [flags]")
+	fmt.Fprintln(w, "       gitweb list [--server URL] [--json] [--mine]")
+	fmt.Fprintln(w, "       gitweb patch|edit [flags] <pathid>")
+	fmt.Fprintln(w, "       gitweb delete [--server URL] <pathid>")
+	fmt.Fprintln(w, "       gitweb upgrade [--yes] [--version <tag>]")
 }
 
 // upgradeCommand 把 gitweb upgrade 的一次执行抽成可注入依赖的结构：标准输入输出、

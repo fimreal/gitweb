@@ -94,6 +94,22 @@ The source repository defaults to `fimreal/gitweb` and can be overridden:
 GITWEB_UPGRADE_REPO=<owner>/<repo> gitweb upgrade
 ```
 
+### Manage registered sites
+
+The CLI talks to a running gitweb server. Set `GITWEB_SERVER` or pass `--server` to select it. Public sites can be listed without a credential; use `--mine` with an owner token to include your hidden sites. The token is accepted only from the environment or a local file (never a command-line value):
+
+```bash
+export GITWEB_SERVER=https://gitweb.example.com
+export GITWEB_OWNER_TOKEN='token-returned-when-registering-your-site'
+gitweb list
+gitweb list --mine --json
+gitweb patch --ref release-2 --hidden true mysite
+gitweb edit --git-url https://github.com/team/new-repo --hidden false mysite
+gitweb delete mysite
+```
+
+Alternatively set `GITWEB_OWNER_TOKEN_FILE` or pass `--token-file /path/to/token`. Keep this file private. The server remains authoritative for ownership and the 12-hour edit/delete window; HTTP 403 means the token does not own the site, and HTTP 410 means the window expired. `edit` is an alias for `patch`.
+
 Version numbers appear in exactly two places: the confirmation prompt (current → target) and the success summary. Failures stay fixed-category — no paths, URLs or underlying system errors, since the install directory and download URLs may contain version numbers. The tradeoff: errors never show concrete paths.
 
 ## Configuration
